@@ -159,13 +159,13 @@ func TestDrainKeepsCallsWorking(t *testing.T) {
 	h.followLogs(t, old)
 	deletedAt := time.Now()
 	h.deletePod(t, old)
-	gone, err := h.waitSlice(t.Context(), h.worker1, 100*time.Millisecond, time.Until(deletedAt.Add(2*time.Second)),
+	gone, name, err := h.waitSlice(t.Context(), h.worker1, 100*time.Millisecond, time.Until(deletedAt.Add(2*time.Second)),
 		"deleted", sliceAbsent)
 	if err != nil {
 		h.dumpDiagnostics(t)
 		t.Fatalf("drain: %v", err)
 	}
-	t.Logf("drain: slice %s deleted %.2fs after the delete call", siteSliceName(h.worker1), gone.Sub(deletedAt).Seconds())
+	t.Logf("drain: slice %s deleted %.2fs after the delete call", name, gone.Sub(deletedAt).Seconds())
 	pod := h.waitNewRunningPod(t, h.worker1, old.UID)
 	h.waitPodReady(t, pod, 2*time.Minute)
 	t.Logf("drain: new pod %s ready %.1fs after the delete call", pod.Name, time.Since(deletedAt).Seconds())
@@ -224,12 +224,12 @@ func TestNodeOutageStopsCalls(t *testing.T) {
 	}
 	outageChecks := h.outageChecks()
 	outageStatus := h.startStatusWait(t.Context(), pausedAt, 30*time.Second, outageChecks...)
-	gone, err := h.waitSlice(t.Context(), h.worker1, 250*time.Millisecond, time.Until(pausedAt.Add(15*time.Second)),
+	gone, name, err := h.waitSlice(t.Context(), h.worker1, 250*time.Millisecond, time.Until(pausedAt.Add(15*time.Second)),
 		"deleted", sliceAbsent)
 	if err != nil {
 		failPaused("outage: %v", err)
 	}
-	t.Logf("outage: slice %s deleted %.1fs after the pause", siteSliceName(h.worker1), gone.Sub(pausedAt).Seconds())
+	t.Logf("outage: slice %s deleted %.1fs after the pause", name, gone.Sub(pausedAt).Seconds())
 	// The API shows the slice gone before the caller's node has dropped
 	// worker-1's pod from the Service's backends; a call sent there connects
 	// to the paused node and times out (carry-over item 37, R55). So the 20
@@ -270,13 +270,13 @@ func TestNodeOutageStopsCalls(t *testing.T) {
 	t.Logf("outage: %s unpaused after %.1fs", h.worker1, unpausedAt.Sub(pausedAt).Seconds())
 	connected := peerIs(h.remoteA, "remote A", v1alpha1.PeerConnected)
 	connectedStatus := h.startStatusWait(t.Context(), unpausedAt, 60*time.Second, connected)
-	back, err := h.waitSlice(t.Context(), h.worker1, time.Second, 60*time.Second, "back with ready true", sliceReady)
+	back, name, err := h.waitSlice(t.Context(), h.worker1, time.Second, 60*time.Second, "back with ready true", sliceReady)
 	if err != nil {
 		h.dumpDiagnostics(t)
 		t.Fatalf("outage: %v", err)
 	}
 	t.Logf("outage: slice %s back and ready %.1fs after the unpause",
-		siteSliceName(h.worker1), back.Sub(unpausedAt).Seconds())
+		name, back.Sub(unpausedAt).Seconds())
 	first, err = connectedStatus()
 	logStatusTimes(t, "after the outage", unpausedAt, []statusCheck{connected}, first)
 	if err != nil {

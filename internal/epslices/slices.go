@@ -79,11 +79,14 @@ type Options struct {
 	Logger    *slog.Logger
 }
 
-// Name returns the slice name "<serviceName>.<node>". A service name cannot
-// contain a dot, so two pairs never share a name. A name above 253 characters is
-// cut and ends in a hash of the full name.
-func Name(serviceName, node string) string {
-	full := serviceName + "." + node
+// Name returns the slice name "<serviceName>.<identity>". A service name is a
+// DNS-1035 label and cannot contain a dot, so two pairs never share a name. The
+// identity is that of one start of a pod, so two starts of a pod on one node
+// never share a name either, and a DeleteCollection that listed one start's
+// slices cannot delete the next start's (K11). A name has at most 127
+// characters; one above 253 is cut and ends in a hash of the full name.
+func Name(serviceName, identity string) string {
+	full := serviceName + "." + identity
 	if len(full) <= maxNameLength {
 		return full
 	}
@@ -125,7 +128,7 @@ func Build(d Desired, o Options) *discoveryv1.EndpointSlice {
 		}}
 	}
 	return &discoveryv1.EndpointSlice{
-		Name:            Name(d.ServiceName, o.Node),
+		Name:            Name(d.ServiceName, o.Identity),
 		Namespace:       o.Namespace,
 		OwnerReferences: owners,
 		Labels: map[string]string{

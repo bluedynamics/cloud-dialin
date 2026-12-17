@@ -34,12 +34,12 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/util/wait"
 
+	"github.com/bluedynamics/cloud-dialin/internal/epslices"
 	"github.com/bluedynamics/cloud-dialin/internal/gateway"
 	"github.com/bluedynamics/cloud-dialin/internal/wgdev"
 )
@@ -86,8 +86,15 @@ func (h *harness) waitPodReady(t *testing.T, pod *corev1.Pod, timeout time.Durat
 	}
 }
 
-// siteSliceName is the name of the site's EndpointSlice for node (C12).
-func siteSliceName(node string) string { return siteName + "." + node }
+// siteSliceSelector selects the site's EndpointSlice of node by its labels:
+// a slice is named by the start of the pod that wrote it (C45), so the name
+// changes with every start.
+func siteSliceSelector(node string) string {
+	return labels.Set{
+		discoveryv1.LabelServiceName: siteName,
+		epslices.LabelNode:           epslices.LabelValue(node),
+	}.String()
+}
 
 func sliceAbsent(s *discoveryv1.EndpointSlice) bool { return s == nil }
 
@@ -98,22 +105,30 @@ func sliceReady(s *discoveryv1.EndpointSlice) bool {
 
 // waitSlice polls the site's slice of node every interval until cond holds
 // for it, nil while it does not exist, and returns when cond was seen to
-// hold. After timeout it returns an error.
+// hold, with the name of the slice last seen. After timeout it returns an error.
 func (h *harness) waitSlice(ctx context.Context, node string, interval, timeout time.Duration, what string,
-	cond func(*discoveryv1.EndpointSlice) bool) (time.Time, error) {
-	name := siteSliceName(node)
+	cond func(*discoveryv1.EndpointSlice) bool) (time.Time, string, error) {
 	var (
 		seen    time.Time
+		name    string // of the slice last seen
 		last    *discoveryv1.EndpointSlice
 		lastErr error
 	)
 	err := wait.PollUntilContextTimeout(ctx, interval, timeout, true, func(ctx context.Context) (bool, error) {
-		s, err := h.cs.DiscoveryV1().EndpointSlices(namespace).Get(ctx, name, metav1.GetOptions{})
-		switch {
-		case apierrors.IsNotFound(err):
-			s = nil
-		case err != nil:
+		list, err := h.cs.DiscoveryV1().EndpointSlices(namespace).List(ctx,
+			metav1.ListOptions{LabelSelector: siteSliceSelector(node)})
+		if err != nil {
 			lastErr = err
+			return false, nil
+		}
+		var s *discoveryv1.EndpointSlice
+		switch len(list.Items) {
+		case 0:
+		case 1:
+			s = &list.Items[0]
+			name = s.Name
+		default:
+			lastErr = fmt.Errorf("%d slices for %s", len(list.Items), node)
 			return false, nil
 		}
 		last, lastErr = s, nil
@@ -124,10 +139,10 @@ func (h *harness) waitSlice(ctx context.Context, node string, interval, timeout 
 		return true, nil
 	})
 	if err != nil {
-		return time.Time{}, fmt.Errorf("slice %s not %s within %s: %w (last %+v, last error %v)",
-			name, what, timeout, err, last, lastErr)
+		return time.Time{}, "", fmt.Errorf("slice of %s (%q) not %s within %s: %w (last %+v, last error %v)",
+			node, name, what, timeout, err, last, lastErr)
 	}
-	return seen, nil
+	return seen, name, nil
 }
 
 // waitSiteSlices waits up to 60 s until the site's Service has exactly the
@@ -167,9 +182,11 @@ func (h *harness) siteSlicesProblem(ctx context.Context, want map[string]string)
 		return fmt.Errorf("slices %v, want those of %d nodes", names, len(want))
 	}
 	for node, zone := range want {
-		i := slices.IndexFunc(list.Items, func(s discoveryv1.EndpointSlice) bool { return s.Name == siteSliceName(node) })
+		i := slices.IndexFunc(list.Items, func(s discoveryv1.EndpointSlice) bool {
+			return s.Labels[epslices.LabelNode] == epslices.LabelValue(node)
+		})
 		if i < 0 {
-			return fmt.Errorf("no slice %s", siteSliceName(node))
+			return fmt.Errorf("no slice of node %s", node)
 		}
 		pods, err := h.gatewayPods(ctx, node)
 		if err != nil {

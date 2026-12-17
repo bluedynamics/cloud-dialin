@@ -110,7 +110,7 @@ func requireAddress(t *testing.T, c *fake.Clientset, name, ip string) {
 
 func TestBuild(t *testing.T) {
 	s := Build(acme(true), testOptions(fake.NewSimpleClientset()))
-	assert.Equal(t, "acme.worker-1", s.Name)
+	assert.Equal(t, "acme.gw-new", s.Name)
 	assert.Equal(t, testNS, s.Namespace)
 	assert.Equal(t, map[string]string{
 		"kubernetes.io/service-name":             "acme",
@@ -167,7 +167,7 @@ func TestName(t *testing.T) {
 	assert.LessOrEqual(t, len(a), 253)
 	assert.Equal(t, a, Name(svc, nodeA))
 	assert.NotEqual(t, a, Name(svc, nodeB))
-	assert.Equal(t, "acme.worker-1", Name("acme", "worker-1"))
+	assert.Equal(t, "acme.gw-a", Name("acme", "gw-a"))
 }
 
 func TestSyncCreatesUpdatesDeletes(t *testing.T) {
@@ -176,12 +176,12 @@ func TestSyncCreatesUpdatesDeletes(t *testing.T) {
 	ctx := context.Background()
 
 	require.NoError(t, w.Sync(ctx, []Desired{acme(true)}))
-	s, err := getSlice(t, client, "acme.worker-1")
+	s, err := getSlice(t, client, "acme.gw-new")
 	require.NoError(t, err)
 	assert.True(t, *s.Endpoints[0].Conditions.Ready)
 
 	require.NoError(t, w.Sync(ctx, []Desired{acme(false)}))
-	s, err = getSlice(t, client, "acme.worker-1")
+	s, err = getSlice(t, client, "acme.gw-new")
 	require.NoError(t, err)
 	assert.False(t, *s.Endpoints[0].Conditions.Ready)
 
@@ -190,7 +190,7 @@ func TestSyncCreatesUpdatesDeletes(t *testing.T) {
 	assert.Empty(t, client.Actions(), "an unchanged slice makes no API call")
 
 	require.NoError(t, w.Sync(ctx, nil))
-	_, err = getSlice(t, client, "acme.worker-1")
+	_, err = getSlice(t, client, "acme.gw-new")
 	assert.True(t, apierrors.IsNotFound(err))
 }
 
@@ -208,9 +208,9 @@ func seedStrangers(t *testing.T, c *fake.Clientset) {
 // requireStrangers requires the slices of seedStrangers unchanged.
 func requireStrangers(t *testing.T, c *fake.Clientset) {
 	t.Helper()
-	requireAddress(t, c, "acme.worker-2", "10.244.1.50")
-	requireAddress(t, c, "x.worker-1", "10.244.1.99")
-	requireAddress(t, c, "unmanaged.worker-1", "10.244.1.99")
+	requireAddress(t, c, "acme.gw-2", "10.244.1.50")
+	requireAddress(t, c, "x.gw-old", "10.244.1.99")
+	requireAddress(t, c, "unmanaged.gw-old", "10.244.1.99")
 }
 
 func TestFirstSyncClearsTheNode(t *testing.T) {
@@ -226,10 +226,10 @@ func TestFirstSyncClearsTheNode(t *testing.T) {
 
 	assert.Equal(t, []string{"delete-collection", "create"}, verbs(client),
 		"the node's slices go in one call before the writer creates its own")
-	_, err := getSlice(t, client, "ghost.worker-1")
+	_, err := getSlice(t, client, "ghost.gw-old")
 	assert.True(t, apierrors.IsNotFound(err))
-	requireAddress(t, client, "acme.worker-1", "10.244.1.7")
-	s, err := getSlice(t, client, "acme.worker-1")
+	requireAddress(t, client, "acme.gw-new", "10.244.1.7")
+	s, err := getSlice(t, client, "acme.gw-new")
 	require.NoError(t, err)
 	assert.Equal(t, "gw-new", s.Labels[LabelPod])
 	requireStrangers(t, client)
@@ -249,9 +249,9 @@ func TestResyncTakesOverTheNode(t *testing.T) {
 	w.Resync()
 	require.NoError(t, w.Sync(ctx, []Desired{acme(true)}))
 	assert.Equal(t, []string{"list", "delete"}, verbs(client))
-	_, err := getSlice(t, client, "ghost.worker-1")
+	_, err := getSlice(t, client, "ghost.gw-old")
 	assert.True(t, apierrors.IsNotFound(err))
-	requireAddress(t, client, "acme.worker-1", "10.244.1.7")
+	requireAddress(t, client, "acme.gw-new", "10.244.1.7")
 	requireStrangers(t, client)
 }
 
@@ -260,7 +260,7 @@ func TestResyncRestoresADeletedSlice(t *testing.T) {
 	w := NewWriter(testOptions(client))
 	ctx := context.Background()
 	require.NoError(t, w.Sync(ctx, []Desired{acme(true)}))
-	require.NoError(t, client.DiscoveryV1().EndpointSlices(testNS).Delete(ctx, "acme.worker-1", metav1.DeleteOptions{}))
+	require.NoError(t, client.DiscoveryV1().EndpointSlices(testNS).Delete(ctx, "acme.gw-new", metav1.DeleteOptions{}))
 
 	client.ClearActions()
 	require.NoError(t, w.Sync(ctx, []Desired{acme(true)}))
@@ -268,7 +268,7 @@ func TestResyncRestoresADeletedSlice(t *testing.T) {
 
 	w.Resync()
 	require.NoError(t, w.Sync(ctx, []Desired{acme(true)}))
-	_, err := getSlice(t, client, "acme.worker-1")
+	_, err := getSlice(t, client, "acme.gw-new")
 	require.NoError(t, err)
 }
 
@@ -277,10 +277,10 @@ func TestUpdateOfAGoneSliceCreatesIt(t *testing.T) {
 	w := NewWriter(testOptions(client))
 	ctx := context.Background()
 	require.NoError(t, w.Sync(ctx, []Desired{acme(true)}))
-	require.NoError(t, client.DiscoveryV1().EndpointSlices(testNS).Delete(ctx, "acme.worker-1", metav1.DeleteOptions{}))
+	require.NoError(t, client.DiscoveryV1().EndpointSlices(testNS).Delete(ctx, "acme.gw-new", metav1.DeleteOptions{}))
 
 	require.NoError(t, w.Sync(ctx, []Desired{acme(false)}))
-	s, err := getSlice(t, client, "acme.worker-1")
+	s, err := getSlice(t, client, "acme.gw-new")
 	require.NoError(t, err)
 	assert.False(t, *s.Endpoints[0].Conditions.Ready)
 }
@@ -312,11 +312,11 @@ func TestDeletePodSparesOtherPods(t *testing.T) {
 
 	require.NoError(t, DeletePod(context.Background(), testOptions(client), "gw-old"))
 	assert.Equal(t, []string{"delete-collection"}, verbs(client), "one call")
-	for _, name := range []string{"ghost.worker-1", "beta.worker-1"} {
+	for _, name := range []string{"ghost.gw-old", "beta.gw-new"} {
 		_, err := getSlice(t, client, name)
 		assert.True(t, apierrors.IsNotFound(err), name)
 	}
-	requireAddress(t, client, "acme.worker-1", "10.244.1.7")
+	requireAddress(t, client, "acme.gw-new", "10.244.1.7")
 }
 
 func TestDeleteAllIsOneCall(t *testing.T) {
@@ -332,7 +332,7 @@ func TestDeleteAllIsOneCall(t *testing.T) {
 	list, err := client.DiscoveryV1().EndpointSlices(testNS).List(ctx, metav1.ListOptions{})
 	require.NoError(t, err)
 	require.Len(t, list.Items, 1, "only the other pod's slice is left")
-	assert.Equal(t, "acme.worker-2", list.Items[0].Name)
+	assert.Equal(t, "acme.gw-2", list.Items[0].Name)
 }
 
 // A slice that is already gone when the writer removes it is no error, and
@@ -345,7 +345,7 @@ func TestRemoveOfAGoneSliceIsNotLogged(t *testing.T) {
 	w := NewWriter(o)
 	ctx := context.Background()
 	require.NoError(t, w.Sync(ctx, []Desired{acme(true)}))
-	require.NoError(t, client.DiscoveryV1().EndpointSlices(testNS).Delete(ctx, "acme.worker-1", metav1.DeleteOptions{}))
+	require.NoError(t, client.DiscoveryV1().EndpointSlices(testNS).Delete(ctx, "acme.gw-new", metav1.DeleteOptions{}))
 
 	logs.Reset()
 	require.NoError(t, w.Sync(ctx, nil))
@@ -368,7 +368,7 @@ func TestSliceOwnedBySite(t *testing.T) {
 	for _, uid := range []string{"acme-uid", "acme-uid-2"} {
 		d.SiteUID = uid
 		require.NoError(t, w.Sync(ctx, []Desired{d}))
-		s, err := getSlice(t, client, "acme.worker-1")
+		s, err := getSlice(t, client, "acme.gw-new")
 		require.NoError(t, err)
 		assert.Equal(t, []metav1.OwnerReference{{
 			APIVersion: "dialin.bluedynamics.eu/v1alpha1", Kind: "DialinSite", Name: "acme", UID: types.UID(uid),
@@ -401,14 +401,14 @@ func TestUpdateConflictRetriesAtNextSync(t *testing.T) {
 	conflict := true
 	client.PrependReactor("update", "endpointslices", func(k8stesting.Action) (bool, runtime.Object, error) {
 		if conflict {
-			return true, nil, apierrors.NewConflict(sliceResource, "acme.worker-1", errors.New("the object was modified"))
+			return true, nil, apierrors.NewConflict(sliceResource, "acme.gw-new", errors.New("the object was modified"))
 		}
 		return false, nil, nil
 	})
 	err := w.Sync(ctx, []Desired{acme(false)})
 	require.Error(t, err)
 	assert.True(t, apierrors.IsConflict(err))
-	s, err := getSlice(t, client, "acme.worker-1")
+	s, err := getSlice(t, client, "acme.gw-new")
 	require.NoError(t, err)
 	assert.True(t, *s.Endpoints[0].Conditions.Ready, "the conflicting update changed nothing")
 
@@ -416,16 +416,16 @@ func TestUpdateConflictRetriesAtNextSync(t *testing.T) {
 	client.ClearActions()
 	require.NoError(t, w.Sync(ctx, []Desired{acme(false)}))
 	assert.Equal(t, []string{"list", "update"}, verbs(client), "the Sync after a conflict reads first")
-	s, err = getSlice(t, client, "acme.worker-1")
+	s, err = getSlice(t, client, "acme.gw-new")
 	require.NoError(t, err)
 	assert.False(t, *s.Endpoints[0].Conditions.Ready)
 }
 
-// A slice with the desired name that the writer does not manage is never
+// A slice with the desired name (a rerun of the same start) that the writer does not manage is never
 // overwritten; every Sync reports it.
 func TestCreateAlreadyExists(t *testing.T) {
 	client := newClient()
-	seed(t, client, podOptions(client, "worker-1", "gw-old", "10.244.1.99"), "acme", false)
+	seed(t, client, podOptions(client, "worker-1", "gw-new", "10.244.1.99"), "acme", false)
 	w := NewWriter(testOptions(client))
 	ctx := context.Background()
 
@@ -433,9 +433,9 @@ func TestCreateAlreadyExists(t *testing.T) {
 		err := w.Sync(ctx, []Desired{acme(true)})
 		require.Error(t, err, "Sync %d", i)
 		assert.True(t, apierrors.IsAlreadyExists(err), "Sync %d: %v", i, err)
-		assert.ErrorContains(t, err, "acme.worker-1")
+		assert.ErrorContains(t, err, "acme.gw-new")
 	}
-	s, err := getSlice(t, client, "acme.worker-1")
+	s, err := getSlice(t, client, "acme.gw-new")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"10.244.1.99"}, s.Endpoints[0].Addresses, "the unmanaged slice is untouched")
 }
@@ -444,7 +444,7 @@ func TestSyncJoinsPartialFailures(t *testing.T) {
 	client := newClient()
 	client.PrependReactor("create", "endpointslices", func(a k8stesting.Action) (bool, runtime.Object, error) {
 		name := a.(k8stesting.CreateAction).GetObject().(*discoveryv1.EndpointSlice).Name
-		if name == "beta.worker-1" {
+		if name == "beta.gw-new" {
 			return false, nil, nil
 		}
 		return true, nil, fmt.Errorf("create %s: api refuses", name)
@@ -454,10 +454,10 @@ func TestSyncJoinsPartialFailures(t *testing.T) {
 
 	err := w.Sync(context.Background(), []Desired{acme(true), beta(), gamma})
 	require.Error(t, err)
-	assert.ErrorContains(t, err, "acme.worker-1")
-	assert.ErrorContains(t, err, "gamma.worker-1")
-	assert.NotContains(t, err.Error(), "beta.worker-1")
-	_, err = getSlice(t, client, "beta.worker-1")
+	assert.ErrorContains(t, err, "acme.gw-new")
+	assert.ErrorContains(t, err, "gamma.gw-new")
+	assert.NotContains(t, err.Error(), "beta.gw-new")
+	_, err = getSlice(t, client, "beta.gw-new")
 	assert.NoError(t, err, "the slice that could be written exists")
 }
 
@@ -512,4 +512,71 @@ func TestSyncAfterResyncReadsFirst(t *testing.T) {
 	client.ClearActions()
 	require.NoError(t, w.Sync(ctx, []Desired{acme(true)}))
 	assert.Empty(t, client.Actions(), "one Resync makes one read")
+}
+
+func TestSliceNameCarriesTheIdentity(t *testing.T) {
+	assert.Equal(t, "acme.gw-a-1f2e3d", Name("acme", "gw-a-1f2e3d"))
+
+	svc, id := strings.Repeat("s", 63), strings.Repeat("i", 63)
+	assert.Equal(t, svc+"."+id, Name(svc, id))
+	assert.Len(t, Name(svc, id), 127)
+
+	long := Name(strings.Repeat("s", 300), strings.Repeat("i", 300))
+	assert.LessOrEqual(t, len(long), 253)
+	assert.Empty(t, validation.IsDNS1123Subdomain(long))
+
+	o := testOptions(fake.NewSimpleClientset())
+	assert.Equal(t, "acme.gw-new", Build(acme(true), o).Name, "a slice is named by its start, not its node")
+}
+
+// The next start of a pod on the node creates its slice while a delete of the
+// dead start's slices is between listing them and deleting them by name (K11).
+// With names by start the late delete does not reach it.
+func TestDeletePodSparesASuccessorsSlice(t *testing.T) {
+	client := fake.NewSimpleClientset()
+	gvr := discoveryv1.SchemeGroupVersion.WithResource("endpointslices")
+	oldO := podOptions(client, "worker-1", "gw-a", "10.244.1.7")
+	newO := podOptions(client, "worker-1", "gw-b", "10.244.1.8")
+	seed(t, client, oldO, "acme", true)
+	k8stest.AddSliceDeleteCollectionAfterList(client, func(tr k8stesting.ObjectTracker) {
+		require.NoError(t, tr.Delete(gvr, testNS, Build(acme(true), oldO).Name))
+		require.NoError(t, tr.Create(gvr, Build(acme(true), newO), testNS))
+	})
+
+	require.NoError(t, DeletePod(context.Background(), oldO, "gw-a"))
+
+	s, err := getSlice(t, client, Build(acme(true), newO).Name)
+	require.NoError(t, err, "the successor's slice is there")
+	assert.Equal(t, "gw-b", s.Labels[LabelPod])
+}
+
+// seedOldNamed creates the slice an earlier version wrote: "<service>.<node>".
+func seedOldNamed(t *testing.T, c *fake.Clientset, o Options, site string) {
+	t.Helper()
+	s := Build(Desired{Site: site, ServiceName: site, Ports: testPorts, Ready: true}, o)
+	s.Name = site + "." + o.Node // the literal old name, on purpose
+	_, err := c.DiscoveryV1().EndpointSlices(testNS).Create(context.Background(), s, metav1.CreateOptions{})
+	require.NoError(t, err)
+}
+
+func TestFirstSyncRemovesOldNamedSlices(t *testing.T) {
+	client := newClient()
+	seedOldNamed(t, client, podOptions(client, "worker-1", "gw-old", "10.244.1.99"), "acme")
+
+	w := NewWriter(testOptions(client))
+	require.NoError(t, w.Sync(context.Background(), []Desired{acme(true)}))
+
+	_, err := getSlice(t, client, "acme.worker-1")
+	assert.True(t, apierrors.IsNotFound(err), "the old-named slice is gone")
+	requireAddress(t, client, "acme.gw-new", "10.244.1.7")
+}
+
+func TestDeletePodRemovesOldNamedSlices(t *testing.T) {
+	client := newClient()
+	seedOldNamed(t, client, podOptions(client, "worker-1", "gw-old", "10.244.1.99"), "acme")
+
+	require.NoError(t, DeletePod(context.Background(), testOptions(client), "gw-old"))
+
+	_, err := getSlice(t, client, "acme.worker-1")
+	assert.True(t, apierrors.IsNotFound(err))
 }

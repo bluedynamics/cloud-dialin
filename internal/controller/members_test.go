@@ -1037,3 +1037,20 @@ func TestDeadMemberLogsQuietlyWhileItStaysDead(t *testing.T) {
 	assert.Contains(t, lines[1], "the delete fails")
 	assert.Contains(t, lines[2], "deleted the slices of a dead member")
 }
+
+// A slice of an earlier version is named "<service>.<node>". The sweep selects
+// by the node label, so it removes such a slice of a node that left too.
+func TestSweepRemovesOldNamedSlices(t *testing.T) {
+	ns := newNamespace(t)
+	cached := startMembers(t, ns)
+	node := createNode(t, ns, "a", gatewayNode(ns, ""), nil)
+	waitCached(t, cached, node)
+	old := testSlice(ns, "acme", ns+"-gone", "gw-gone")
+	old.Name = "acme." + ns + "-gone" // the literal old name, on purpose
+	create(t, old)
+
+	create(t, memberGateway(ns))
+	eventually(t, func(c *assert.CollectT) {
+		absent(c, ns, old.Name, &discoveryv1.EndpointSlice{})
+	})
+}

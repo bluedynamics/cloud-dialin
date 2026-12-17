@@ -57,8 +57,9 @@ import (
 )
 
 const (
-	acmeSlice  = "acme.worker-1"
-	otherSlice = "other.worker-1"
+	// A slice is named by the start that wrote it (C45), here the test pod's.
+	acmeSlice  = "acme." + podName
+	otherSlice = "other." + podName
 	// sitePoll is how often the site tests look at the API and the status.
 	sitePoll = 50 * time.Millisecond
 )
@@ -355,7 +356,7 @@ func TestStaleSlicesAreRemovedAtStart(t *testing.T) {
 	run(t, b.options(&memStore{}))
 
 	require.Eventually(t, func() bool {
-		return sliceGone(b.client, "ghost.worker-1") && sliceGone(b.client, acmeSlice)
+		return sliceGone(b.client, "ghost.main-gateway-old") && sliceGone(b.client, "acme.main-gateway-old")
 	}, 3*time.Second, sitePoll, "the slices of the crashed predecessor are still there")
 }
 
@@ -384,9 +385,9 @@ func TestDeadMembersSlicesAreDeleted(t *testing.T) {
 	renewLeases(t, b.client, &renewing, "alive")
 	run(t, b.options(&memStore{}))
 
-	require.Eventually(t, func() bool { return sliceGone(b.client, "acme.gone") }, 6*time.Second, sitePoll,
+	require.Eventually(t, func() bool { return sliceGone(b.client, "acme.main-gateway-gone") }, 6*time.Second, sitePoll,
 		"the dead member's slice is still there")
-	require.Never(t, func() bool { return sliceGone(b.client, "acme.alive") }, 8*time.Second, sitePoll,
+	require.Never(t, func() bool { return sliceGone(b.client, "acme.main-gateway-alive") }, 8*time.Second, sitePoll,
 		"the slice of a member that renews was deleted")
 }
 
@@ -479,7 +480,7 @@ func TestDeadMemberDeletesDoNotDelayRenewal(t *testing.T) {
 		return time.Since(lastChange) > 400*time.Millisecond
 	}, time.Until(started.Add(slow.delay-100*time.Millisecond)), 20*time.Millisecond,
 		"the own Lease went 400 ms without a renewal while the delete ran")
-	require.Eventually(t, func() bool { return sliceGone(b.client, "acme.gone") }, 2*time.Second, sitePoll,
+	require.Eventually(t, func() bool { return sliceGone(b.client, "acme.main-gateway-gone") }, 2*time.Second, sitePoll,
 		"the dead member's slice outlived the slow delete")
 }
 
@@ -556,6 +557,7 @@ func TestRestartedContainerKeepsItsSlices(t *testing.T) {
 func requireRestartKeepsSlices(t *testing.T, previous, current string) {
 	t.Helper()
 	b, acme := newAcmeBed(t)
+	slice := "acme." + current // each start names its slice itself (C45)
 	createLease(t, b.client, workerNode, previous, time.Now())
 	seedSlice(t, b.client, "acme", workerNode, previous, "10.244.1.99")
 	// Another pod, on worker-2, judges the member dead before current starts.
@@ -575,19 +577,20 @@ func requireRestartKeepsSlices(t *testing.T, previous, current string) {
 	opts.Identity = current
 	run(t, opts)
 	b.startRemote(t, acme).ServeEcho(t, 8080)
-	// The seeded slice of previous has the same name and is ready, so only
-	// the label tells that current's first Sync replaced it.
+	// The seeded slice of previous has a name of its own; current's first
+	// Sync removes it and writes its own.
 	require.Eventually(t, func() bool {
-		s, err := getSlice(b.client, acmeSlice)
-		return err == nil && s.Labels[epslices.LabelPod] == current && sliceReady(b.client, acmeSlice)
+		s, err := getSlice(b.client, slice)
+		return err == nil && s.Labels[epslices.LabelPod] == current && sliceReady(b.client, slice)
 	}, 15*time.Second, sitePoll, "%s never wrote a ready slice of acme", current)
+	require.True(t, sliceGone(b.client, "acme."+previous), "the slice of %s is still there", previous)
 
 	// A pod whose reads lag, or whose delete run is slow, still acts on its
 	// judgment while current serves.
 	deletes := keepDeleting(t, b.client, dead[0].Holder)
-	writes := sliceWrites(b.client, acmeSlice)
+	writes := sliceWrites(b.client, slice)
 	require.Never(t, func() bool {
-		return sliceGone(b.client, acmeSlice) || sliceWrites(b.client, acmeSlice) != writes
+		return sliceGone(b.client, slice) || sliceWrites(b.client, slice) != writes
 	}, 10*time.Second, sitePoll, "the slice of %s was deleted or had to be written again", current)
 	assert.Greater(t, deletes.Load(), int64(10), "the other pod's deletes did not run; the test proves nothing")
 }
@@ -626,7 +629,7 @@ func TestReadyWaitsForTheFirstSliceSync(t *testing.T) {
 	require.Eventually(t, func() bool { return readyzCode(h) == http.StatusOK }, 2*time.Second, poll,
 		"not ready after the slice could be written")
 	assert.True(t, g.Status().Ready)
-	_, err := getSlice(tb.client, "acme."+nodeName)
+	_, err := getSlice(tb.client, acmeSlice)
 	assert.NoError(t, err)
 }
 
@@ -691,7 +694,7 @@ func TestAPIOutageDeletesNoOthersSlices(t *testing.T) {
 	renewing.Store(true)
 
 	require.Never(t, func() bool {
-		return sliceGone(b.client, "acme.a") || sliceGone(b.client, "acme.b")
+		return sliceGone(b.client, "acme.main-gateway-a") || sliceGone(b.client, "acme.main-gateway-b")
 	}, 5*time.Second, sitePoll, "the gateway deleted another member's slice after the outage")
 }
 
