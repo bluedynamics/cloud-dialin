@@ -163,12 +163,12 @@ func isGatewaySlice(slice client.Object) bool {
 }
 
 func gatewayOfState(_ context.Context, cm client.Object) []reconcile.Request {
-	return []reconcile.Request{{Namespace: cm.GetNamespace(), Name: cm.GetLabels()[gatewayLabel]}}
+	return []reconcile.Request{{Namespace: cm.GetNamespace(), Name: cm.GetLabels()[epslices.LabelGateway]}}
 }
 
 func isGatewayState(cm client.Object) bool {
 	l := cm.GetLabels()
-	return l[managedByKey] == managedByName && l[gatewayLabel] != "" && isStateConfigMap(l[gatewayLabel], cm.GetName())
+	return l[managedByKey] == managedByName && l[epslices.LabelGateway] != "" && isStateConfigMap(l[epslices.LabelGateway], cm.GetName())
 }
 
 // Reconcile handles all sites of one gateway:
@@ -287,7 +287,7 @@ func (r *SitesReconciler) reconcile(ctx context.Context, key types.NamespacedNam
 func (r *SitesReconciler) states(ctx context.Context, gw *v1alpha1.DialinGateway) ([]addrstate.State, error) {
 	var list corev1.ConfigMapList
 	if err := r.Client.List(ctx, &list, client.InNamespace(gw.Namespace),
-		client.MatchingLabels{gatewayLabel: gw.Name, managedByKey: managedByName}); err != nil {
+		client.MatchingLabels{epslices.LabelGateway: gw.Name, managedByKey: managedByName}); err != nil {
 		return nil, fmt.Errorf("list address states: %w", err)
 	}
 	wanted := sets.New(stateConfigMaps(gw, gw.Status.Endpoints)...)
