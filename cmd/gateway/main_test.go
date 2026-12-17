@@ -805,9 +805,15 @@ func TestStatusOnlyChangesApplyNothing(t *testing.T) {
 		s.Status.ReadyPeers = 1
 		return env.Client.Status().Update(t.Context(), s)
 	})
-	awaitValue(t, seen, "the source sees the site's status")
-	require.Never(t, func() bool { return len(applied) > 0 }, time.Second, 10*time.Millisecond,
-		"no Apply after status-only changes")
+	// The source no longer even notices a site's status-only write.
+	require.Never(t, func() bool {
+		select {
+		case <-seen:
+			return true
+		default:
+			return len(applied) > 0
+		}
+	}, time.Second, 10*time.Millisecond, "no notification and no Apply after a site's status-only write")
 
 	updateSite(t, site, func(s *v1alpha1.DialinSite) error {
 		s.Spec.Ports[0].TargetPort = 8081

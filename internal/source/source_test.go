@@ -238,3 +238,107 @@ func TestSourceLogsASkipOnce(t *testing.T) {
 	src.Sites()
 	assert.Equal(t, 2, strings.Count(logs.String(), `"level":"WARN"`), logs.String())
 }
+
+// TestStatusOnlyUpdatesDoNotNotify: the peers' status writes, which come at
+// every rekey, never reach Translate and so never reach Changed.
+func TestStatusOnlyUpdatesDoNotNotify(t *testing.T) {
+	gw, cfg := setup(t)
+	createSite(t, testSite(gw.Namespace, "acme", 0, 5))
+	src := start(t, cfg, gw.Namespace, discard())
+	changes := src.Changed()
+	require.Equal(t, []string{"acme"}, names(src.Sites()))
+	drain(changes)
+
+	stored := &v1alpha1.DialinSite{Namespace: gw.Namespace, Name: "acme"}
+	for i := range 20 {
+		updateStatus(t, stored, func(s *v1alpha1.DialinSite) {
+			handshake := metav1.NewTime(created.Add(time.Duration(i+1) * time.Second))
+			s.Status.Peers = []v1alpha1.SitePeerStatus{{
+				PublicKey: peerKey(5), Address: "10.33.0.5", State: v1alpha1.PeerConnected, LastHandshake: &handshake,
+			}}
+			s.Status.ReadyPeers = int32(i % 2)
+		})
+	}
+	require.Never(t, func() bool {
+		select {
+		case <-changes:
+			return true
+		default:
+			return false
+		}
+	}, 2*time.Second, 20*time.Millisecond, "a status-only update reached Changed")
+}
+
+// drain empties changes.
+func drain(changes <-chan struct{}) {
+	for {
+		select {
+		case <-changes:
+		default:
+			return
+		}
+	}
+}
+
+func TestServedUpdatesNotify(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		serve func(t *testing.T, stored *v1alpha1.DialinSite)
+		check func(cfg sites.Config) bool
+	}{
+		{"max connections", func(t *testing.T, stored *v1alpha1.DialinSite) {
+			require.NoError(t, retry.RetryOnConflict(retry.DefaultRetry, func() error {
+				if err := env.Client.Get(t.Context(), client.ObjectKeyFromObject(stored), stored); err != nil {
+					return err
+				}
+				stored.Spec.MaxConnections = new(int32(7))
+				return env.Client.Update(t.Context(), stored)
+			}))
+		}, func(cfg sites.Config) bool { return len(cfg.Sites) == 1 && cfg.Sites[0].MaxConnections == 7 }},
+		{"accepted false", func(t *testing.T, stored *v1alpha1.DialinSite) {
+			updateStatus(t, stored, func(s *v1alpha1.DialinSite) {
+				meta.SetStatusCondition(&s.Status.Conditions, metav1.Condition{
+					Type: v1alpha1.ConditionAccepted, Status: metav1.ConditionFalse, Reason: v1alpha1.ReasonConflict,
+				})
+			})
+		}, func(cfg sites.Config) bool { return len(cfg.Sites) == 0 }},
+		{"service name", func(t *testing.T, stored *v1alpha1.DialinSite) {
+			updateStatus(t, stored, func(s *v1alpha1.DialinSite) { s.Status.ServiceName = "acme-svc" })
+		}, func(cfg sites.Config) bool { return len(cfg.Sites) == 1 && cfg.Sites[0].ServiceName == "acme-svc" }},
+		{"gateway port", func(t *testing.T, stored *v1alpha1.DialinSite) {
+			updateStatus(t, stored, func(s *v1alpha1.DialinSite) { s.Status.Ports[0].GatewayPort = 20002 })
+		}, func(cfg sites.Config) bool {
+			return len(cfg.Sites) == 1 && cfg.Sites[0].Ports[0].GatewayPort == 20002
+		}},
+		{"deletion held by a finalizer", func(t *testing.T, stored *v1alpha1.DialinSite) {
+			require.NoError(t, retry.RetryOnConflict(retry.DefaultRetry, func() error {
+				if err := env.Client.Get(t.Context(), client.ObjectKeyFromObject(stored), stored); err != nil {
+					return err
+				}
+				stored.Finalizers = []string{"test.example/hold"}
+				return env.Client.Update(t.Context(), stored)
+			}))
+			require.NoError(t, env.Client.Delete(t.Context(), stored))
+		}, func(sites.Config) bool { return true }}, // Translate does not read the deletion, but the pods need the event
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gw, cfg := setup(t)
+			createSite(t, testSite(gw.Namespace, "acme", 0, 5))
+			src := start(t, cfg, gw.Namespace, discard())
+			changes := src.Changed()
+			require.Equal(t, []string{"acme"}, names(src.Sites()))
+			drain(changes)
+
+			stored := &v1alpha1.DialinSite{Namespace: gw.Namespace, Name: "acme"}
+			tc.serve(t, stored)
+			require.Eventually(t, func() bool {
+				select {
+				case <-changes:
+					return tc.check(src.Sites())
+				default:
+					return false
+				}
+			}, 2*time.Second, 10*time.Millisecond)
+		})
+	}
+}

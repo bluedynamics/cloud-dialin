@@ -39,6 +39,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
@@ -50,6 +51,7 @@ import (
 	"github.com/bluedynamics/cloud-dialin/internal/epslices"
 	"github.com/bluedynamics/cloud-dialin/internal/ports"
 	"github.com/bluedynamics/cloud-dialin/internal/render"
+	dialinsource "github.com/bluedynamics/cloud-dialin/internal/source"
 	"github.com/bluedynamics/cloud-dialin/internal/status"
 	"github.com/bluedynamics/cloud-dialin/internal/validate"
 )
@@ -101,7 +103,8 @@ func (r *SitesReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		For(&v1alpha1.DialinGateway{}).
 		// The handlers map an update's old and new object, so a site that
 		// moves to another gateway frees its ports at the old one.
-		Watches(&v1alpha1.DialinSite{}, handler.EnqueueRequestsFromMapFunc(gatewayOfSite)).
+		Watches(&v1alpha1.DialinSite{}, handler.EnqueueRequestsFromMapFunc(gatewayOfSite),
+			builder.WithPredicates(servedChanged)).
 		Watches(&corev1.Service{}, handler.EnqueueRequestsFromMapFunc(r.gatewaysOfService)).
 		Watches(&discoveryv1.EndpointSlice{}, handler.EnqueueRequestsFromMapFunc(gatewayOfSlice),
 			builder.WithPredicates(predicate.NewPredicateFuncs(isGatewaySlice))).
@@ -110,6 +113,18 @@ func (r *SitesReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&networkingv1.NetworkPolicy{}).
 		Named("dialinsite").
 		Complete(r)
+}
+
+// servedChanged lets a site's update through only when dialinsource.ServedChanged
+// says the pods' view of it changed or its spec did. The peers' status writes
+// come at every rekey and would otherwise reconcile the gateway each time;
+// the controller itself writes them.
+var servedChanged = predicate.Funcs{
+	UpdateFunc: func(e event.UpdateEvent) bool {
+		old, okOld := e.ObjectOld.(*v1alpha1.DialinSite)
+		site, okNew := e.ObjectNew.(*v1alpha1.DialinSite)
+		return !okOld || !okNew || dialinsource.ServedChanged(old, site)
+	},
 }
 
 func gatewayOfSite(_ context.Context, obj client.Object) []reconcile.Request {
@@ -195,8 +210,13 @@ func (r *SitesReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	}
 	// A failed step leaves the statuses it already decided to be written.
 	err = r.reconcile(ctx, req.NamespacedName, sites)
-	return ctrl.Result{}, errors.Join(err, r.deleteUnnamedServices(ctx, req.Namespace, sites),
-		r.writeStatuses(ctx, befores, sites))
+	err = errors.Join(err, r.deleteUnnamedServices(ctx, req.Namespace, sites))
+	conflicts, writeErr := r.writeStatuses(ctx, befores, sites)
+	err = errors.Join(err, writeErr)
+	if err == nil && conflicts > 0 {
+		return ctrl.Result{RequeueAfter: statusConflictRetry}, nil
+	}
+	return ctrl.Result{}, err
 }
 
 // sitesOf returns the sites of the gateway key, ordered with validate.Older.
@@ -582,14 +602,18 @@ func (r *SitesReconciler) deleteUnnamedServices(ctx context.Context, namespace s
 
 // writeStatuses writes the status of each site whose status differs from
 // its copy in befores, so a reconcile that changes nothing writes nothing,
-// and emits the Events of the conditions each write changed.
-func (r *SitesReconciler) writeStatuses(ctx context.Context, befores, sites []*v1alpha1.DialinSite) error {
+// and emits the Events of the conditions each write changed. It returns the
+// number of writes that met a conflict.
+func (r *SitesReconciler) writeStatuses(ctx context.Context, befores, sites []*v1alpha1.DialinSite) (conflicts int, err error) {
 	var errs []error
 	for i, site := range sites {
 		if equality.Semantic.DeepEqual(befores[i].Status, site.Status) {
 			continue
 		}
-		written, err := patchStatus(ctx, r.Client, site, befores[i])
+		written, conflict, err := patchStatus(ctx, r.Client, site, befores[i])
+		if conflict {
+			conflicts++
+		}
 		if err != nil {
 			errs = append(errs, fmt.Errorf("write status of site %s: %w", site.Name, err))
 		}
@@ -597,7 +621,7 @@ func (r *SitesReconciler) writeStatuses(ctx context.Context, befores, sites []*v
 			recordEvents(r.Recorder, site, befores[i].Status.Conditions, site.Status.Conditions)
 		}
 	}
-	return errors.Join(errs...)
+	return conflicts, errors.Join(errs...)
 }
 
 func (r *SitesReconciler) stored(key types.NamespacedName) (ports.Allocation, bool) {

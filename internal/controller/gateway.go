@@ -207,9 +207,14 @@ func (r *GatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	}
 	gw.Status.ObservedGeneration = gw.Generation
 	if !equality.Semantic.DeepEqual(before.Status, gw.Status) {
-		written, err := patchStatus(ctx, r.Client, &gw, before)
+		written, conflict, err := patchStatus(ctx, r.Client, &gw, before)
 		if err != nil {
 			return ctrl.Result{}, fmt.Errorf("write status: %w", err)
+		}
+		if conflict {
+			if result.RequeueAfter == 0 || result.RequeueAfter > statusConflictRetry {
+				result.RequeueAfter = statusConflictRetry
+			}
 		}
 		if written {
 			recordEvents(r.Recorder, &gw, before.Status.Conditions, gw.Status.Conditions)
@@ -224,18 +229,28 @@ func (r *GatewayReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 // cache read also succeeds, and the Events computed against that read
 // repeat changes that an earlier write already reported. With the lock, the
 // conditions of before are those the write replaced. A conflict means the
-// cache held an older version; the newer version's watch event reconciles
-// again, so the write is dropped, as for an object that is gone.
-func patchStatus(ctx context.Context, c client.Client, obj, before client.Object) (bool, error) {
-	err := c.Status().Patch(ctx, obj, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+// cache held an older version: it is no error but is reported, logged at
+// V(1), and the caller requeues, because a site's status-only updates no
+// longer bring the newer version's event. An object that is gone is dropped
+// without either.
+func patchStatus(ctx context.Context, c client.Client, obj, before client.Object) (written, conflict bool, err error) {
+	err = c.Status().Patch(ctx, obj, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 	switch {
-	case apierrors.IsConflict(err) || apierrors.IsNotFound(err):
-		return false, nil
+	case apierrors.IsConflict(err):
+		logf.FromContext(ctx).V(1).Info("status write conflicted; retrying later",
+			"kind", fmt.Sprintf("%T", obj), "name", obj.GetName(), "after", statusConflictRetry)
+		return false, true, nil
+	case apierrors.IsNotFound(err):
+		return false, false, nil
 	case err != nil:
-		return false, err
+		return false, false, err
 	}
-	return true, nil
+	return true, false, nil
 }
+
+// statusConflictRetry is how long a reconciler waits before it tries again
+// after a status write met a conflict.
+const statusConflictRetry = time.Second
 
 // acceptedSites returns the number of the gateway's sites that are accepted.
 func (r *GatewayReconciler) acceptedSites(ctx context.Context, gw *v1alpha1.DialinGateway) (int32, error) {

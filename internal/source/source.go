@@ -102,24 +102,30 @@ func New(opts Options) (*Source, error) {
 	}
 	s := &Source{opts: opts, log: log, cache: c}
 	// relevant tells whether an object the informer hands over is one whose
-	// change Changed reports.
-	for obj, relevant := range map[client.Object]func(any) bool{
-		&v1alpha1.DialinGateway{}: func(any) bool { return true },
-		&v1alpha1.DialinSite{}:    s.ofGateway,
+	// change Changed reports; updated tells the same for an update.
+	for obj, handlers := range map[client.Object]struct {
+		relevant func(any) bool
+		updated  func(old, o any) bool
+	}{
+		&v1alpha1.DialinGateway{}: {
+			relevant: func(any) bool { return true },
+			updated:  func(any, any) bool { return true },
+		},
+		&v1alpha1.DialinSite{}: {relevant: s.ofGateway, updated: s.siteUpdated},
 	} {
 		informer, err := c.GetInformer(context.Background(), obj)
 		if err != nil {
 			return nil, fmt.Errorf("source informer for %T: %w", obj, err)
 		}
 		onChange := func(o any) {
-			if relevant(o) {
+			if handlers.relevant(o) {
 				s.notify()
 			}
 		}
 		if _, err := informer.AddEventHandler(toolscache.ResourceEventHandlerFuncs{
 			AddFunc: onChange,
 			UpdateFunc: func(old, o any) {
-				if relevant(old) || relevant(o) {
+				if (handlers.relevant(old) || handlers.relevant(o)) && handlers.updated(old, o) {
 					s.notify()
 				}
 			},
@@ -243,6 +249,15 @@ func (s *Source) ofGateway(obj any) bool {
 	}
 	site, ok := obj.(*v1alpha1.DialinSite)
 	return ok && site.Spec.GatewayRef.Name == s.opts.Gateway
+}
+
+// siteUpdated tells whether an update of a site changes what Translate makes
+// of the gateway's sites. Status writes of the peers, which come at every
+// rekey, do not; an object of an unexpected type counts as changed.
+func (s *Source) siteUpdated(old, o any) bool {
+	oldSite, okOld := old.(*v1alpha1.DialinSite)
+	site, okNew := o.(*v1alpha1.DialinSite)
+	return !okOld || !okNew || ServedChanged(oldSite, site)
 }
 
 // gateway returns the gateway from the cache, nil when it has none.

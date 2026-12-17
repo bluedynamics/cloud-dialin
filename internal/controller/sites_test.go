@@ -18,9 +18,12 @@ package controller_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/netip"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,12 +31,15 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	"github.com/bluedynamics/cloud-dialin/api/v1alpha1"
@@ -647,4 +653,73 @@ func reconcileErrors(t assert.TestingT) float64 {
 		}
 	}
 	return 0
+}
+
+// The peers' status writes come at every rekey; the sites reconciler writes
+// them itself and must not be woken by them.
+func TestSitesReconcilerSkipsStatusOnlyUpdates(t *testing.T) {
+	ns := setupSites(t)
+	create(t, newGateway(ns, 0))
+	create(t, newSite(ns, "acme", 5))
+	waitAccepted(t, ns, "acme", map[string]int32{"http": 20000, "alt": 20001})
+	// The reconciles that follow its own writes end.
+	var settled float64
+	require.Eventually(t, func() bool {
+		before := reconciles(t, "dialinsite")
+		time.Sleep(500 * time.Millisecond)
+		settled = reconciles(t, "dialinsite")
+		return settled == before
+	}, 10*time.Second, 10*time.Millisecond)
+
+	for i := range 10 {
+		site := siteOf(t, ns, "acme")
+		before := site.DeepCopy()
+		handshake := metav1.NewTime(time.Date(2026, 12, 17, 9, 0, i, 0, time.UTC))
+		site.Status.Peers = []v1alpha1.SitePeerStatus{{
+			PublicKey: peerKey(5), Address: "10.33.0.5", State: v1alpha1.PeerConnected, LastHandshake: &handshake,
+		}}
+		require.NoError(t, env.Client.Status().Patch(t.Context(), site, client.MergeFrom(before)))
+	}
+	require.Never(t, func() bool { return reconciles(t, "dialinsite") != settled }, 2*time.Second, 50*time.Millisecond)
+
+	updateSite(t, ns, "acme", func(s *v1alpha1.DialinSite) { s.Spec.MaxConnections = new(int32(9)) })
+	eventuallyWithin(t, 2*time.Second, func(c *assert.CollectT) { assert.Greater(c, reconciles(c, "dialinsite"), settled) })
+}
+
+// A status write that meets a conflict is not brought back by a watch event
+// of the newer version, because status-only updates are filtered out. The
+// refused write follows a change of maxConnections, which leaves the
+// Service as it is, so that no other event reconciles the gateway again.
+func TestSiteStatusConflictIsRetried(t *testing.T) {
+	ns := newNamespace(t)
+	var armed, refused atomic.Bool
+	startManager(t, ns, func(mgr ctrl.Manager) error {
+		direct, err := client.NewWithWatch(mgr.GetConfig(), client.Options{Scheme: mgr.GetScheme()})
+		if err != nil {
+			return err
+		}
+		c := interceptor.NewClient(direct, interceptor.Funcs{
+			SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object,
+				patch client.Patch, opts ...client.SubResourcePatchOption) error {
+				if _, ok := obj.(*v1alpha1.DialinSite); ok && armed.Load() && refused.CompareAndSwap(false, true) {
+					return apierrors.NewConflict(schema.GroupResource{Group: "dialin.bluedynamics.eu", Resource: "dialinsites"},
+						obj.GetName(), errors.New("the object has been modified"))
+				}
+				return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+			},
+		})
+		return (&controller.SitesReconciler{Client: c, Scheme: mgr.GetScheme()}).SetupWithManager(mgr)
+	})
+	create(t, newGateway(ns, 0))
+	create(t, newSite(ns, "acme", 5))
+	waitAccepted(t, ns, "acme", map[string]int32{"http": 20000, "alt": 20001})
+
+	armed.Store(true)
+	updateSite(t, ns, "acme", func(s *v1alpha1.DialinSite) { s.Spec.MaxConnections = new(int32(9)) })
+	eventuallyWithin(t, 3*time.Second, func(c *assert.CollectT) {
+		site := siteOf(c, ns, "acme")
+		acceptance(c, site, metav1.ConditionTrue, v1alpha1.ReasonAccepted)
+		assert.Equal(c, int64(2), site.Generation)
+	})
+	assert.True(t, refused.Load(), "a write was refused")
 }
