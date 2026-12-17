@@ -91,7 +91,7 @@ func seedSlice(t *testing.T, client *fake.Clientset, site, node, pod, ip string)
 	s := epslices.Build(
 		epslices.Desired{Site: site, ServiceName: site, Ready: true,
 			Ports: []sites.Port{{Name: "http", GatewayPort: 20001, TargetPort: 8080}}},
-		epslices.Options{Namespace: namespace, Gateway: gatewayName, Node: node, Pod: pod, PodIP: netip.MustParseAddr(ip)})
+		epslices.Options{Namespace: namespace, Gateway: gatewayName, Node: node, Identity: pod, PodIP: netip.MustParseAddr(ip)})
 	_, err := client.DiscoveryV1().EndpointSlices(namespace).Create(t.Context(), s, metav1.CreateOptions{})
 	require.NoError(t, err)
 }

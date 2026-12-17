@@ -146,7 +146,7 @@ func gatewaySlice(ns, gateway, site, node, pod string) *discoveryv1.EndpointSlic
 	return epslices.Build(epslices.Desired{
 		Site: site, ServiceName: site, Ports: []sites.Port{{Name: "http", GatewayPort: 20000}}, Ready: true,
 	}, epslices.Options{
-		Namespace: ns, Gateway: gateway, Node: node, Pod: pod, PodIP: netip.MustParseAddr("10.244.0.10"),
+		Namespace: ns, Gateway: gateway, Node: node, Identity: pod, PodIP: netip.MustParseAddr("10.244.0.10"),
 	})
 }
 

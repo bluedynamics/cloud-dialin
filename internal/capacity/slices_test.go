@@ -107,7 +107,7 @@ func targetSlices() []epslices.Desired {
 // sliceOptions returns the slice options of the pod named pod on node.
 func sliceOptions(t *testing.T, client kubernetes.Interface, node, pod string) epslices.Options {
 	return epslices.Options{
-		Client: client, Namespace: sliceNamespace, Gateway: "main", Node: node, Pod: pod, Zone: "zone-a",
+		Client: client, Namespace: sliceNamespace, Gateway: "main", Node: node, Identity: pod, Zone: "zone-a",
 		PodIP:  netip.MustParseAddr("10.244.1.7"),
 		Logger: slog.New(slog.NewTextHandler(t.Output(), &slog.HandlerOptions{Level: slog.LevelWarn})),
 	}

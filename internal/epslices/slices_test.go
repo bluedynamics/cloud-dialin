@@ -57,7 +57,7 @@ func testOptions(client *fake.Clientset) Options {
 		Namespace: testNS,
 		Gateway:   "main",
 		Node:      "worker-1",
-		Pod:       "gw-new",
+		Identity:  "gw-new",
 		Zone:      "zone-a",
 		PodIP:     netip.MustParseAddr("10.244.1.7"),
 		Logger:    slog.New(slog.NewJSONHandler(io.Discard, nil)),
@@ -84,7 +84,7 @@ func newClient() *fake.Clientset {
 // pod IP ip.
 func podOptions(c *fake.Clientset, node, pod, ip string) Options {
 	o := testOptions(c)
-	o.Node, o.Pod, o.PodIP = node, pod, netip.MustParseAddr(ip)
+	o.Node, o.Identity, o.PodIP = node, pod, netip.MustParseAddr(ip)
 	return o
 }
 
@@ -292,10 +292,10 @@ func TestSlicesNameNodeAndPod(t *testing.T) {
 	assert.Equal(t, "gw-new", s.Labels[LabelPod])
 
 	o.Node = strings.Repeat("n", 70)
-	o.Pod = strings.Repeat("p", 70)
+	o.Identity = strings.Repeat("p", 70)
 	s = Build(acme(true), o)
 	assert.Equal(t, LabelValue(o.Node), s.Labels[LabelNode])
-	assert.Equal(t, LabelValue(o.Pod), s.Labels[LabelPod])
+	assert.Equal(t, LabelValue(o.Identity), s.Labels[LabelPod])
 	for _, key := range []string{LabelNode, LabelPod} {
 		assert.Empty(t, validation.IsValidLabelValue(s.Labels[key]), key)
 	}

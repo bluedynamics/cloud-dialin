@@ -363,7 +363,7 @@ func TestPortsComeBackFromSlices(t *testing.T) {
 		Ports:       []sites.Port{{Name: "http", GatewayPort: 20005}, {Name: "alt", GatewayPort: 20006}},
 		Ready:       true,
 	}, epslices.Options{
-		Namespace: ns, Gateway: "main", Node: "node-a", Pod: "pod-a", PodIP: netip.MustParseAddr("10.244.0.10"),
+		Namespace: ns, Gateway: "main", Node: "node-a", Identity: "pod-a", PodIP: netip.MustParseAddr("10.244.0.10"),
 	})
 	create(t, slice)
 	require.NoError(t, retry.RetryOnConflict(retry.DefaultRetry, func() error {

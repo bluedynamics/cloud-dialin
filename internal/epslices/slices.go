@@ -73,7 +73,7 @@ type Options struct {
 	Namespace string
 	Gateway   string
 	Node      string
-	Pod       string // the identity of this start of the pod, which its slices carry in LabelPod
+	Identity  string // the identity of this start of the pod, which its slices carry in LabelPod
 	Zone      string // "" when the node has no zone label
 	PodIP     netip.Addr
 	Logger    *slog.Logger
@@ -134,7 +134,7 @@ func Build(d Desired, o Options) *discoveryv1.EndpointSlice {
 			LabelGateway:     o.Gateway,
 			LabelSite:        d.Site,
 			LabelNode:        LabelValue(o.Node),
-			LabelPod:         LabelValue(o.Pod),
+			LabelPod:         LabelValue(o.Identity),
 		},
 		AddressType: discoveryv1.AddressTypeIPv4,
 		Endpoints:   []discoveryv1.Endpoint{ep},
@@ -310,7 +310,7 @@ func (w *Writer) remove(ctx context.Context, name, site string) error {
 // DeleteAll deletes every slice of this pod, in one DeleteCollection, and
 // forgets what the Writer remembered; the drain calls it.
 func (w *Writer) DeleteAll(ctx context.Context) error {
-	err := DeletePod(ctx, w.opts, w.opts.Pod)
+	err := DeletePod(ctx, w.opts, w.opts.Identity)
 	w.remembered = map[string]*discoveryv1.EndpointSlice{}
 	w.cleared = false
 	return err

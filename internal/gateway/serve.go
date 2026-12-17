@@ -78,7 +78,7 @@ func (g *Gateway) startServing(ctx context.Context, wg *sync.WaitGroup, tracker 
 	})
 	slicesOpts := epslices.Options{
 		Client: g.opts.Client, Namespace: g.opts.Namespace, Gateway: g.opts.Gateway, Node: g.opts.Node,
-		Pod: g.opts.Identity, Zone: g.opts.Zone, PodIP: g.opts.PodIP, Logger: g.log,
+		Identity: g.opts.Identity, Zone: g.opts.Zone, PodIP: g.opts.PodIP, Logger: g.log,
 	}
 	writer := epslices.NewWriter(slicesOpts)
 	dead := newDeadQueue()
