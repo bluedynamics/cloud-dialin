@@ -312,7 +312,7 @@ func TestDeletePodSparesOtherPods(t *testing.T) {
 
 	require.NoError(t, DeletePod(context.Background(), testOptions(client), "gw-old"))
 	assert.Equal(t, []string{"delete-collection"}, verbs(client), "one call")
-	for _, name := range []string{"ghost.gw-old", "beta.gw-new"} {
+	for _, name := range []string{"ghost.gw-old", "beta.gw-old"} {
 		_, err := getSlice(t, client, name)
 		assert.True(t, apierrors.IsNotFound(err), name)
 	}
