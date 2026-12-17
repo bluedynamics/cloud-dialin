@@ -19,7 +19,10 @@ package controller_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/netip"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -30,7 +33,9 @@ import (
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
@@ -174,12 +179,12 @@ func memberUpSeries(c assert.TestingT, ns string) []memberUpPoint {
 			continue
 		}
 		for _, m := range f.GetMetric() {
-			labels := map[string]string{}
+			series := map[string]string{}
 			for _, l := range m.GetLabel() {
-				labels[l.GetName()] = l.GetValue()
+				series[l.GetName()] = l.GetValue()
 			}
-			if labels["namespace"] == ns {
-				out = append(out, memberUpPoint{node: labels["node"], value: m.GetGauge().GetValue()})
+			if series["namespace"] == ns {
+				out = append(out, memberUpPoint{node: series["node"], value: m.GetGauge().GetValue()})
 			}
 		}
 	}
@@ -197,24 +202,34 @@ func endpointReady(c assert.TestingT, ns, node string) (bool, bool) {
 	return false, false
 }
 
-func TestControllerDeletesDeadMembersSlices(t *testing.T) {
+// gw-old's slices go once its Lease expired, all of them; the slice of the
+// pod start that came after it stays.
+func TestDeadMembersSlicesGoAndTheNewPodsStay(t *testing.T) {
 	ns := newNamespace(t)
 	cached := startMembers(t, ns)
 	node := createNode(t, ns, "a", gatewayNode(ns, ""), nil)
 	waitCached(t, cached, node)
 	create(t, memberGateway(ns))
-	oldSlice := testSlice(ns, "acme", node.Name, "gw-old")
-	newSlice := testSlice(ns, "other", node.Name, "gw-new")
-	create(t, oldSlice)
-	create(t, newSlice)
+	oldSlices := []*discoveryv1.EndpointSlice{
+		testSlice(ns, "acme", node.Name, "gw-old"),
+		testSlice(ns, "other", node.Name, "gw-old"),
+		testSlice(ns, "third", node.Name, "gw-old"),
+	}
+	newSlice := testSlice(ns, "fourth", node.Name, "gw-new")
+	for _, s := range append(oldSlices, newSlice) {
+		create(t, s)
+	}
 
 	created := time.Now()
 	create(t, memberLease(ns, node.Name, "gw-old"))
 	eventuallyWithin(t, leaseDuration+3*time.Second, func(c *assert.CollectT) {
-		absent(c, ns, oldSlice.Name, &discoveryv1.EndpointSlice{})
+		for _, s := range oldSlices {
+			absent(c, ns, s.Name, &discoveryv1.EndpointSlice{})
+		}
 	})
 	assert.GreaterOrEqual(t, time.Since(created), leaseDuration, "dead only after the Lease's duration")
-	get(t, ns, newSlice.Name, &discoveryv1.EndpointSlice{})
+	require.Never(t, func() bool { return !exists(ns, newSlice.Name, &discoveryv1.EndpointSlice{}) },
+		3*time.Second, 50*time.Millisecond, "the slice of the new pod start stays")
 }
 
 func TestLeaseOfARemovedNodeIsDeleted(t *testing.T) {
@@ -584,4 +599,288 @@ func TestDeadMemberStaysDeadAcrossADurationChange(t *testing.T) {
 	assert.False(t, m.Alive(ns, "main", node.Name), "still dead after the duration changed")
 	_, err := cs.Tracker().Get(coordinationv1.SchemeGroupVersion.WithResource("leases"), ns, lease.Name)
 	require.NoError(t, err, "the Lease of a gateway node stays")
+}
+
+// timerDuration is the member Lease duration of the timer tests. The clock
+// jumps in them stay below half of it, so no jump counts as a lapse (every
+// count would start again), and a Lease expires after two jumps of that size.
+const timerDuration = 600 * time.Second
+
+// timerFixture is gateway main with one node, worker-1, on the controller's
+// cached client, and a clientset that carries out DeleteCollection on slices.
+func timerFixture(ns string) (client.Client, *k8sfake.Clientset, *testClock) {
+	gw := newGateway(ns, 0)
+	gw.Spec.MemberLease = v1alpha1.MemberLeaseSpec{
+		Duration:      &metav1.Duration{Duration: timerDuration},
+		RenewInterval: &metav1.Duration{Duration: time.Second},
+	}
+	node := &corev1.Node{Name: "worker-1", Labels: gatewayNode(ns, "")}
+	cached := crfake.NewClientBuilder().WithScheme(env.Scheme).WithObjects(gw, node).Build()
+	cs := k8sfake.NewSimpleClientset()
+	k8stest.AddSliceDeleteCollection(cs)
+	return cached, cs, &testClock{t: time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)}
+}
+
+// startTimers runs Members with clk and returns a function that waits until
+// pass n is complete. The clock moves only while the Leases are listed: jumps[n-1]
+// is applied in list n, after pass n took its time, so pass n+1 is the first
+// to see it; with it, pass n+1 happens jumps[0]+...+jumps[n-1] after pass 1.
+// atListing(n) runs first in list n: pass n-1 is complete then.
+func startTimers(t *testing.T, cached client.Client, cs *k8sfake.Clientset, clk *testClock,
+	jumps []time.Duration, atListing func(n int)) (passDone func(n int)) {
+	t.Helper()
+	var lists atomic.Int32
+	cs.PrependReactor("list", "leases", func(k8stesting.Action) (bool, runtime.Object, error) {
+		n := int(lists.Add(1))
+		if atListing != nil {
+			atListing(n)
+		}
+		if n <= len(jumps) {
+			clk.Advance(jumps[n-1])
+		}
+		return false, nil, nil
+	})
+	m := &controller.Members{Client: cached, Clientset: cs, Now: clk.Now}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- m.Start(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		assert.NoError(t, <-done)
+	})
+	// A pass every second of the renew interval's floor: list n+1 starts
+	// once pass n is complete.
+	return func(n int) {
+		t.Helper()
+		require.Eventually(t, func() bool { return lists.Load() > int32(n) }, time.Duration(n+5)*time.Second, 10*time.Millisecond)
+	}
+}
+
+// snapshots is a list of counts, taken at the start of list n of the Leases:
+// what pass n-1 left.
+type snapshots struct {
+	mu sync.Mutex
+	at map[int]int
+}
+
+func (s *snapshots) take(n, count int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.at == nil {
+		s.at = map[int]int{}
+	}
+	s.at[n] = count
+}
+
+// afterPasses returns the counts after pass 1, 2, ... last.
+func (s *snapshots) afterPasses(last int) []int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]int, 0, last)
+	for p := 1; p <= last; p++ {
+		out = append(out, s.at[p+1])
+	}
+	return out
+}
+
+// A member that stays dead has its slices deleted once more every minute, in
+// case its pod wrote one meanwhile. The member's Lease expires at pass 3; the
+// passes then come 30, 59, 60, 119 and 120 s after the delete, and each
+// delete is one DeleteCollection that selects the gateway and the pod start.
+func TestDeadMemberSlicesAreDeletedAgainEveryMinute(t *testing.T) {
+	const ns = "members-redelete"
+	cached, cs, clk := timerFixture(ns)
+	lease := memberLease(ns, "worker-1", "gw-old")
+	lease.Spec.LeaseDurationSeconds = new(int32(timerDuration / time.Second))
+	slice := testSlice(ns, "acme", "worker-1", "gw-old")
+	newer := testSlice(ns, "other", "worker-1", "gw-new")
+	otherGateway := gatewaySlice(ns, "second", "third", "worker-1", "gw-old")
+	for _, obj := range []runtime.Object{lease, slice, newer, otherGateway} {
+		require.NoError(t, cs.Tracker().Add(obj))
+	}
+
+	var mu sync.Mutex
+	var selectors []labels.Selector
+	cs.PrependReactor("delete-collection", "endpointslices", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		selectors = append(selectors, a.(k8stesting.DeleteCollectionAction).GetListRestrictions().Labels)
+		return false, nil, nil
+	})
+	var deletes snapshots
+	jumps := []time.Duration{300, 300, 30, 29, 1, 59, 1}
+	for i := range jumps {
+		jumps[i] *= time.Second
+	}
+	passDone := startTimers(t, cached, cs, clk, jumps, func(n int) {
+		mu.Lock()
+		defer mu.Unlock()
+		deletes.take(n, len(selectors))
+	})
+
+	passDone(8)
+	assert.Equal(t, []int{0, 0, 1, 1, 1, 2, 2, 3}, deletes.afterPasses(8),
+		"deletes after each pass: at death, none at +30 s and +59 s, one at +60 s, none at +119 s, one at +120 s")
+	mu.Lock()
+	defer mu.Unlock()
+	require.NotEmpty(t, selectors)
+	for _, sel := range selectors {
+		assert.True(t, sel.Matches(labels.Set(slice.Labels)), "selects gateway main and pod gw-old: %s", sel)
+		assert.False(t, sel.Matches(labels.Set(newer.Labels)), "not the pod start gw-new: %s", sel)
+		assert.False(t, sel.Matches(labels.Set(otherGateway.Labels)), "not another gateway's slice: %s", sel)
+	}
+}
+
+// The sweep of orphaned slices and address states runs at the first pass and
+// then once every minute, however often the passes come. The sweep lists the
+// gateway's slices, so those lists are counted.
+func TestSweepRunsEveryMinute(t *testing.T) {
+	const ns = "members-sweep"
+	cached, cs, clk := timerFixture(ns)
+	var mu sync.Mutex
+	sweeps := 0
+	cs.PrependReactor("list", "endpointslices", func(k8stesting.Action) (bool, runtime.Object, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		sweeps++
+		return false, nil, nil
+	})
+	var counts snapshots
+	// Passes at 0, 30, 59, 60, 119 and 120 s.
+	jumps := []time.Duration{30, 29, 1, 59, 1}
+	for i := range jumps {
+		jumps[i] *= time.Second
+	}
+	passDone := startTimers(t, cached, cs, clk, jumps, func(n int) {
+		mu.Lock()
+		defer mu.Unlock()
+		counts.take(n, sweeps)
+	})
+
+	passDone(6)
+	assert.Equal(t, []int{1, 1, 1, 2, 2, 3}, counts.afterPasses(6),
+		"sweeps after each pass: at the first, none up to +59 s, one at +60 s, none at +119 s, one at +120 s")
+}
+
+// A Changes subscriber that does not read never holds the controller up: its
+// full channel makes the send give up, and the gateway's key goes out at a
+// later pass, without a further change, once there is room.
+func TestSendNeverBlocks(t *testing.T) {
+	const ns = "members-send"
+	const fillers = 64 // the capacity of a Changes channel
+	cached, cs, clk := timerFixture(ns)
+	// main joins once the fillers have filled the channel.
+	require.NoError(t, cached.Delete(t.Context(), &v1alpha1.DialinGateway{Namespace: ns, Name: "main"}))
+	for i := range fillers {
+		gw := newGateway(ns, 0)
+		gw.Name = fmt.Sprintf("filler-%02d", i)
+		require.NoError(t, cached.Create(t.Context(), gw))
+	}
+	var mainLists atomic.Int32
+	cs.PrependReactor("list", "leases", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		if name, ok := a.(k8stesting.ListAction).GetListRestrictions().Labels.RequiresExactMatch(epslices.LabelGateway); ok && name == "main" {
+			mainLists.Add(1)
+		}
+		return false, nil, nil
+	})
+	m := &controller.Members{Client: cached, Clientset: cs, Now: clk.Now}
+	ch := m.Changes()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- m.Start(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		assert.NoError(t, <-done)
+	})
+	// Each filler's first pass sends its key and fills the channel.
+	require.Eventually(t, func() bool { return len(ch) == fillers }, 10*time.Second, 10*time.Millisecond)
+
+	main := newGateway(ns, 0)
+	require.NoError(t, cached.Create(t.Context(), main))
+	require.Eventually(t, func() bool { return m.Observed(ns, "main") }, 10*time.Second, 10*time.Millisecond,
+		"the first pass of main publishes its change")
+	// Pass 2 lists the Leases after pass 1 and its send are done.
+	require.Eventually(t, func() bool { return mainLists.Load() >= 2 }, 3*time.Second, 10*time.Millisecond,
+		"the pass returns although the subscriber's channel is full")
+	assert.Len(t, ch, fillers, "the full channel took nothing more")
+
+	<-ch // the subscriber takes one value
+	var got []string
+	require.Eventually(t, func() bool {
+		for {
+			select {
+			case e := <-ch:
+				got = append(got, e.Object.GetName())
+			default:
+				return slices.Contains(got, "main")
+			}
+		}
+	}, 5*time.Second, 10*time.Millisecond, "main's key is sent at a later pass, with no further change")
+}
+
+// An expired Lease of a node that left the gateway is deleted with the UID and
+// resourceVersion it was read with. The fake does not check preconditions, so
+// a reactor does what the API server does: a Lease that is renewed between the
+// list and the delete answers Conflict and stays.
+func TestExpiredLeaseIsDeletedWithItsUIDAndVersion(t *testing.T) {
+	const ns = "members-lease-delete"
+	cached, cs, clk := timerFixture(ns)
+	leases := coordinationv1.SchemeGroupVersion.WithResource("leases")
+	var left [2]*coordinationv1.Lease
+	for i, node := range []string{"worker-left-a", "worker-left-b"} {
+		lease := memberLease(ns, node, "gw-"+node)
+		lease.UID = types.UID("uid-" + node)
+		lease.ResourceVersion = "10"
+		lease.Spec.LeaseDurationSeconds = new(int32(timerDuration / time.Second))
+		require.NoError(t, cs.Tracker().Add(lease))
+		left[i] = lease
+	}
+	renewedMeanwhile := left[1].Name
+
+	var mu sync.Mutex
+	var deletes []k8stesting.DeleteActionImpl
+	cs.PrependReactor("delete", "leases", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		del := a.(k8stesting.DeleteActionImpl)
+		mu.Lock()
+		deletes = append(deletes, del)
+		mu.Unlock()
+		// The tracker, not cs: the fake holds its lock while a reactor runs.
+		obj, err := cs.Tracker().Get(leases, ns, del.Name)
+		if err != nil {
+			return true, nil, err
+		}
+		current := obj.(*coordinationv1.Lease).DeepCopy()
+		if del.Name == renewedMeanwhile && current.ResourceVersion == "10" {
+			current.Spec.RenewTime = new(metav1.NewMicroTime(clk.Now()))
+			current.ResourceVersion = "11"
+			if err := cs.Tracker().Update(leases, current, ns); err != nil {
+				return true, nil, err
+			}
+		}
+		pre := del.DeleteOptions.Preconditions
+		if pre == nil || *pre.UID != current.UID || *pre.ResourceVersion != current.ResourceVersion {
+			return true, nil, apierrors.NewConflict(leases.GroupResource(), del.Name, errors.New("precondition failed"))
+		}
+		return true, nil, cs.Tracker().Delete(leases, ns, del.Name)
+	})
+
+	// The Leases expire at pass 3; pass 5 finds the renewed one alive.
+	jumps := []time.Duration{300 * time.Second, 300 * time.Second, 30 * time.Second, 30 * time.Second}
+	passDone := startTimers(t, cached, cs, clk, jumps, nil)
+	passDone(5)
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, deletes, 2, "one delete for each expired Lease, none after the renewal")
+	for i, del := range deletes {
+		assert.Equal(t, left[i].Name, del.Name)
+		require.NotNil(t, del.DeleteOptions.Preconditions)
+		assert.Equal(t, left[i].UID, *del.DeleteOptions.Preconditions.UID)
+		assert.Equal(t, "10", *del.DeleteOptions.Preconditions.ResourceVersion)
+	}
+	_, err := cs.Tracker().Get(leases, ns, left[0].Name)
+	assert.True(t, apierrors.IsNotFound(err), "the expired Lease is gone")
+	kept, err := cs.Tracker().Get(leases, ns, renewedMeanwhile)
+	require.NoError(t, err, "the Lease renewed between the list and the delete stays")
+	assert.Equal(t, "11", kept.(*coordinationv1.Lease).ResourceVersion)
 }
