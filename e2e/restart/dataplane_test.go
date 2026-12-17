@@ -152,7 +152,7 @@ func TestIsolation(t *testing.T) {
 func TestDrainKeepsCallsWorking(t *testing.T) {
 	h := setup(t)
 	h.waitSiteSlices(t)
-	stop := h.startCalls(t, siteURL)
+	stop := h.startCalls(t)
 	sleep(t, 5*time.Second)
 
 	old := h.gatewayPodOn(t, h.worker1)

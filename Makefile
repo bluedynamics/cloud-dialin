@@ -128,6 +128,7 @@ pregate: ## Run the restart-recovery pre-gate with the spike gateway in the CNI=
 E2E_RESTART_TESTS = TestRestart
 E2E_DATAPLANE_TESTS = TestService|TestIsolation|TestDrain|TestNodeOutage
 E2E_CONTROLLER_TESTS = TestChanging|TestCallers|TestSiteStatus
+E2E_SLICE_TESTS = TestContainerRestart|TestTwoSlices
 
 # e2e-go-test loads the controller, the gateway and the remote image, which
 # the caller pod runs, into the cluster, deploys the controller (e2e-deploy),
@@ -151,9 +152,13 @@ test-dataplane: lint-e2e docker-build docker-build-gateway e2e-remote-image ## R
 test-controller: lint-e2e docker-build docker-build-gateway e2e-remote-image ## Run the controller tests (live site changes, allowed callers, site status) in the CNI=kindnet|cilium cluster.
 	$(call e2e-go-test,$(E2E_CONTROLLER_TESTS),30m)
 
+.PHONY: test-slices
+test-slices: lint-e2e docker-build docker-build-gateway e2e-remote-image ## Run the slice tests (container restart in place, two slices for one pod) in the CNI=kindnet|cilium cluster.
+	$(call e2e-go-test,$(E2E_SLICE_TESTS),20m)
+
 .PHONY: test-e2e
-test-e2e: lint-e2e docker-build docker-build-gateway e2e-remote-image ## Run the restart-recovery, the data-plane and the controller tests in the CNI=kindnet|cilium cluster.
-	$(call e2e-go-test,$(E2E_RESTART_TESTS)|$(E2E_DATAPLANE_TESTS)|$(E2E_CONTROLLER_TESTS),70m)
+test-e2e: lint-e2e docker-build docker-build-gateway e2e-remote-image ## Run the restart-recovery, the data-plane, the controller and the slice tests in the CNI=kindnet|cilium cluster.
+	$(call e2e-go-test,$(E2E_RESTART_TESTS)|$(E2E_DATAPLANE_TESTS)|$(E2E_CONTROLLER_TESTS)|$(E2E_SLICE_TESTS),80m)
 
 .PHONY: e2e-cluster-delete
 e2e-cluster-delete: ## Delete the kind cluster for CNI=kindnet|cilium.

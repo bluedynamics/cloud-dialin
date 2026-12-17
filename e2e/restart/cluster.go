@@ -41,6 +41,7 @@ import (
 
 	"github.com/bluedynamics/cloud-dialin/internal/epslices"
 	"github.com/bluedynamics/cloud-dialin/internal/gateway"
+	"github.com/bluedynamics/cloud-dialin/internal/member"
 	"github.com/bluedynamics/cloud-dialin/internal/wgdev"
 )
 
@@ -110,7 +111,7 @@ func (h *harness) waitSlice(ctx context.Context, node string, interval, timeout 
 	cond func(*discoveryv1.EndpointSlice) bool) (time.Time, string, error) {
 	var (
 		seen    time.Time
-		name    string // of the slice last seen
+		name    = "(none seen)" // of the slice last seen
 		last    *discoveryv1.EndpointSlice
 		lastErr error
 	)
@@ -143,6 +144,52 @@ func (h *harness) waitSlice(ctx context.Context, node string, interval, timeout 
 			node, name, what, timeout, err, last, lastErr)
 	}
 	return seen, name, nil
+}
+
+// siteSlices returns the EndpointSlices of the site's Service.
+func (h *harness) siteSlices(ctx context.Context, site string) ([]discoveryv1.EndpointSlice, error) {
+	list, err := h.cs.DiscoveryV1().EndpointSlices(namespace).List(ctx, metav1.ListOptions{
+		LabelSelector: discoveryv1.LabelServiceName + "=" + site,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list the slices of %s: %w", site, err)
+	}
+	return list.Items, nil
+}
+
+// memberHolder returns the holder of node's member Lease: the identity of the
+// pod's current start.
+func (h *harness) memberHolder(ctx context.Context, node string) (string, error) {
+	lease, err := h.cs.CoordinationV1().Leases(namespace).Get(ctx, member.LeaseName(gatewayName, node),
+		metav1.GetOptions{})
+	if err != nil {
+		return "", fmt.Errorf("get the member Lease of %s: %w", node, err)
+	}
+	if lease.Spec.HolderIdentity == nil {
+		return "", fmt.Errorf("the member Lease of %s has no holder", node)
+	}
+	return *lease.Spec.HolderIdentity, nil
+}
+
+// killGatewayContainer stops the gateway container of node's pod with
+// `docker exec <node> crictl stop --timeout 0 <id>`: SIGKILL, no drain. The
+// kubelet starts it again in the same pod, with a new identity.
+func (h *harness) killGatewayContainer(t *testing.T, node string) {
+	t.Helper()
+	pod := h.gatewayPodOn(t, node)
+	out, err := docker(t.Context(), "exec", node, "crictl", "ps", "--name", "^"+gatewayContainerName+"$",
+		"--label", "io.kubernetes.pod.name="+pod.Name, "-q")
+	if err != nil {
+		t.Fatalf("find the gateway container of %s on %s: %v: %s", pod.Name, node, err, out)
+	}
+	ids := strings.Fields(string(out))
+	if len(ids) != 1 {
+		t.Fatalf("%d running gateway containers of %s on %s (%q), want 1", len(ids), pod.Name, node, out)
+	}
+	if out, err := docker(t.Context(), "exec", node, "crictl", "stop", "--timeout", "0", ids[0]); err != nil {
+		t.Fatalf("stop container %s of %s on %s: %v: %s", ids[0], pod.Name, node, err, out)
+	}
+	t.Logf("kill: stopped container %s of %s on %s with no grace period", ids[0], pod.Name, node)
 }
 
 // waitSiteSlices waits up to 60 s until the site's Service has exactly the

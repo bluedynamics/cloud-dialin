@@ -23,6 +23,7 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -30,7 +31,7 @@ import (
 
 // callLoop is the shell loop of startCalls; $1 is its directory, $2 the URL.
 // It calls the URL every 100 ms until the file stop appears, appends
-// "ok <body>" or "fail" per call to the file log, and creates the file done
+// "ok <body>" or "fail <epoch seconds>" per call to the file log, and creates the file done
 // when it ends. It runs detached, so no kubectl exec has to stay open.
 const callLoop = `dir=$1 url=$2
 mkdir -p "$dir"
@@ -39,7 +40,7 @@ mkdir -p "$dir"
     if body=$(wget -q -T 2 -O - "$url" 2>/dev/null); then
       echo "ok $body"
     else
-      echo fail
+      echo "fail $(date +%s)"
     fi >> "$dir/log"
     sleep 0.1
   done
@@ -119,12 +120,13 @@ func (h *harness) callsSettle(ctx context.Context, url, want string, n int,
 	}
 }
 
-// startCalls starts a loop in the caller pod that calls url every 100 ms.
+// startCalls starts a loop in the caller pod that calls siteURL every 100 ms.
 // stop ends it after its running call and returns the calls that succeeded,
 // those that failed, and the successful calls per body. A test that ends
 // before it calls stop ends the loop in its cleanup.
-func (h *harness) startCalls(t *testing.T, url string) (stop func() (ok, failed int, bodies map[string]int)) {
+func (h *harness) startCalls(t *testing.T) (stop func() (ok, failed int, bodies map[string]int)) {
 	t.Helper()
+	const url = siteURL
 	dir := fmt.Sprintf("/tmp/calls-%d", time.Now().UnixNano())
 	if _, err := h.inCaller(t.Context(), "sh", "-c", callLoop, "sh", dir, url); err != nil {
 		t.Fatalf("start the calls to %s: %v", url, err)
@@ -153,12 +155,16 @@ func (h *harness) startCalls(t *testing.T, url string) (stop func() (ok, failed 
 		// failed call, else the letter of its body; the bodies get letters
 		// in the order they first appear.
 		var trace, legend strings.Builder
+		var failTimes []time.Time
 		letters := map[string]byte{}
 		for line := range strings.Lines(log) {
 			line = strings.TrimSuffix(line, "\n")
-			if line == "fail" {
+			if stamp, isFail := strings.CutPrefix(line, "fail "); isFail {
 				failed++
 				trace.WriteByte('x')
+				if sec, err := strconv.ParseInt(stamp, 10, 64); err == nil {
+					failTimes = append(failTimes, time.Unix(sec, 0))
+				}
 				continue
 			}
 			body, found := strings.CutPrefix(line, "ok ")
@@ -177,6 +183,11 @@ func (h *harness) startCalls(t *testing.T, url string) (stop func() (ok, failed 
 		}
 		t.Logf("calls to %s: %d ok, %d failed; in order (%sx = failed):\n%s",
 			url, ok, failed, legend.String(), trace.String())
+		if len(failTimes) > 0 {
+			first, last := failTimes[0], failTimes[len(failTimes)-1]
+			t.Logf("calls to %s: the failed calls span %s to %s, %d s (whole seconds)", url,
+				clock(first), clock(last), int(last.Sub(first).Seconds()))
+		}
 		return ok, failed, bodies
 	}
 }

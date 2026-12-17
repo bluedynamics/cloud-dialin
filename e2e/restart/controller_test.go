@@ -89,7 +89,7 @@ func TestChangingOneSiteKeepsAnother(t *testing.T) {
 	holdsC := h.remoteCHolds(t, pods)
 
 	stopHeld := h.holdConnection(t, siteName, alt.servicePort)
-	stopCalls := h.startCalls(t, siteURL)
+	stopCalls := h.startCalls(t)
 
 	t.Logf("change: add port %s to %s", alt.name, otherSiteName)
 	h.updateSite(t, otherSiteName, func(s *v1alpha1.DialinSite) {
@@ -140,9 +140,9 @@ func TestChangingOneSiteKeepsAnother(t *testing.T) {
 	// again added the peer without a session. Remote C starts a handshake
 	// only at its rekey, about 120 to 135 s after its last one, because its
 	// keepalives do not arm WireGuard's new-handshake timer. The bound follows
-	// that rekey until a decision on a takeover-style initiation for peers a
-	// pod held recently, an open point for the project owner; with it, the
-	// plan's 30 s would apply.
+	// that rekey. The maintainer decided on 2026-12-17 that a re-added peer
+	// gets no takeover-style initiation: "never start a handshake" keeps its
+	// one exception, the restart takeover, so the bound stays at 150 s.
 	answered := h.waitAnswer(t, otherURL, h.remoteC.body, time.Until(createdAt.Add(150*time.Second)))
 	t.Logf("change: %s answered through its Service %.1fs after it was created again",
 		otherSiteName, answered.Sub(createdAt).Seconds())
