@@ -43,6 +43,12 @@ const (
 	ReasonSecretNotFound = "SecretNotFound"
 	// KeyReady False.
 	ReasonInvalidKey = "InvalidKey"
+	// KeyReady False: <gateway>-key is gone after a key was generated.
+	ReasonGeneratedKeyMissing = "GeneratedKeyMissing"
+	// KeyReady False: <gateway>-key is controlled by another object.
+	ReasonSecretNotOwned = "SecretNotOwned"
+	// KeyReady False: <gateway>-key holds another key than status.publicKey.
+	ReasonGeneratedKeyChanged = "GeneratedKeyChanged"
 
 	// Degraded True: two nodes of the gateway have the same public address.
 	ReasonDuplicateAddress = "DuplicateAddress"

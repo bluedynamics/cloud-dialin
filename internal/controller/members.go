@@ -109,7 +109,6 @@ var (
 )
 
 // +kubebuilder:rbac:groups=dialin.bluedynamics.eu,resources=dialingateways,verbs=list;watch
-// +kubebuilder:rbac:groups="",resources=nodes,verbs=list;watch
 // +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=list;delete
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;delete
 // +kubebuilder:rbac:groups=discovery.k8s.io,resources=endpointslices,verbs=list;deletecollection

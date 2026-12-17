@@ -113,7 +113,7 @@ type GatewayReconciler struct {
 // +kubebuilder:rbac:groups=dialin.bluedynamics.eu,resources=dialingateways/finalizers,verbs=update
 // +kubebuilder:rbac:groups=dialin.bluedynamics.eu,resources=dialinsites,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch
-// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;create
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;create;update
 // +kubebuilder:rbac:groups="",resources=serviceaccounts;services,verbs=get;list;watch;create;update
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;create;update
 // +kubebuilder:rbac:groups=apps,resources=daemonsets,verbs=get;list;watch;create;update
@@ -486,6 +486,14 @@ func (r *GatewayReconciler) key(ctx context.Context, gw *v1alpha1.DialinGateway)
 	var s corev1.Secret
 	err := r.Reader.Get(ctx, types.NamespacedName{Namespace: gw.Namespace, Name: name}, &s)
 	switch {
+	case apierrors.IsNotFound(err) && generated && gw.Status.PublicKey != "":
+		// status.publicKey is the memory that a key existed: a new key would
+		// break every remote's config (C47).
+		setCondition(gw, v1alpha1.ConditionKeyReady, metav1.ConditionFalse, v1alpha1.ReasonGeneratedKeyMissing,
+			fmt.Sprintf("Secret %s is missing. The gateway's key, public key %s, was generated into it. "+
+				"Restore the Secret from a backup, or delete the gateway and create it again for a new key, "+
+				"which changes every remote config.", name, gw.Status.PublicKey))
+		return name, none, false, nil
 	case apierrors.IsNotFound(err) && generated:
 		key, err := r.generateKey(ctx, gw)
 		if err != nil {
@@ -512,6 +520,46 @@ func (r *GatewayReconciler) key(ctx context.Context, gw *v1alpha1.DialinGateway)
 		setCondition(gw, v1alpha1.ConditionKeyReady, metav1.ConditionFalse, v1alpha1.ReasonInvalidKey,
 			fmt.Sprintf("Secret %s, key %s: %v", name, render.PrivateKeyData, err))
 		return name, none, false, nil
+	}
+	if generated {
+		return r.guardGeneratedKey(ctx, gw, &s, key)
+	}
+	setKeyReady(gw, name)
+	return name, key, true, nil
+}
+
+// guardGeneratedKey decides whether the generated Secret s, which holds key,
+// is the gateway's key (C47): it is not when another object controls it or
+// when its public key differs from status.publicKey. A Secret without a
+// controller, restored from a backup, is adopted.
+func (r *GatewayReconciler) guardGeneratedKey(ctx context.Context, gw *v1alpha1.DialinGateway, s *corev1.Secret,
+	key wgdev.PrivateKey) (string, wgdev.PrivateKey, bool, error) {
+	var none wgdev.PrivateKey
+	name := s.Name
+	owner := metav1.GetControllerOf(s)
+	if owner != nil && owner.UID != gw.UID {
+		setCondition(gw, v1alpha1.ConditionKeyReady, metav1.ConditionFalse, v1alpha1.ReasonSecretNotOwned,
+			fmt.Sprintf("Secret %s is controlled by %s %s, UID %s, not by this gateway. "+
+				"It may belong to a deleted gateway of the same name; the garbage collector removes it, "+
+				"and the gateway then generates its key.", name, owner.Kind, owner.Name, owner.UID))
+		return name, none, false, nil
+	}
+	public := key.PublicKey().String()
+	if want := gw.Status.PublicKey; want != "" && want != public {
+		setCondition(gw, v1alpha1.ConditionKeyReady, metav1.ConditionFalse, v1alpha1.ReasonGeneratedKeyChanged,
+			fmt.Sprintf("Secret %s holds the key with public key %s, but the gateway's key has public key %s. "+
+				"Restore the Secret with the key of %s, or delete the gateway and create it again for a new key, "+
+				"which changes every remote config.", name, public, want, want))
+		return name, none, false, nil
+	}
+	if owner == nil {
+		if err := controllerutil.SetControllerReference(gw, s, r.Scheme); err != nil {
+			return name, none, false, err
+		}
+		if err := r.Client.Update(ctx, s); err != nil {
+			return name, none, false, fmt.Errorf("adopt key Secret %s: %w", name, err)
+		}
+		logf.FromContext(ctx).Info("adopted the gateway's key Secret", "secret", name, "publicKey", public)
 	}
 	setKeyReady(gw, name)
 	return name, key, true, nil

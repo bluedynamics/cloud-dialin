@@ -547,3 +547,199 @@ func TestServiceAnnotationsFollowTheSpec(t *testing.T) {
 		assert.Equal(c, "x", svc.Annotations["example.com/by-hand"])
 	})
 }
+
+// poke makes the controller reconcile main in ns now: it does not watch
+// Secrets, so a change of the key Secret waits for the next reconcile.
+func poke(t *testing.T, ns, value string) {
+	t.Helper()
+	updateGateway(t, ns, func(gw *v1alpha1.DialinGateway) {
+		if gw.Annotations == nil {
+			gw.Annotations = map[string]string{}
+		}
+		gw.Annotations["test/poke"] = value
+	})
+}
+
+// readyWithGeneratedKey runs a manager with an event recorder, creates main
+// without privateKeySecretRef and waits until it has its key and DaemonSet.
+// It returns the gateway, the DaemonSet and the private key.
+func readyWithGeneratedKey(t *testing.T) (ns string, gw *v1alpha1.DialinGateway, ds appsv1.DaemonSet, key wgdev.PrivateKey) {
+	t.Helper()
+	ns = newNamespace(t)
+	startStatus(t, ns, nil)
+	create(t, newGateway(ns, nextNodePort()))
+	var secret corev1.Secret
+	eventually(t, func(c *assert.CollectT) {
+		gw = gatewayOf(c, ns)
+		require.True(c, get(c, ns, "main-key", &secret))
+		require.True(c, get(c, ns, "main-gateway", &ds))
+		require.NotEmpty(c, gw.Status.PublicKey)
+		condition(c, gw, v1alpha1.ConditionKeyReady, metav1.ConditionTrue, v1alpha1.ReasonKeyReady)
+	})
+	var err error
+	key, err = wgdev.ParsePrivateKey(string(secret.Data["privateKey"]))
+	require.NoError(t, err)
+	return ns, gw, ds, key
+}
+
+const publicKeyAnno = "dialin.bluedynamics.eu/public-key"
+
+// untouched asserts for 3 s that main's DaemonSet and status.publicKey stay
+// as they were and that no Secret main-key exists when gone.
+func untouched(t *testing.T, ns string, ds appsv1.DaemonSet, publicKey string, gone bool) {
+	t.Helper()
+	require.Never(t, func() bool {
+		var now appsv1.DaemonSet
+		if err := env.Client.Get(t.Context(), types.NamespacedName{Namespace: ns, Name: "main-gateway"}, &now); err != nil {
+			return true
+		}
+		var gw v1alpha1.DialinGateway
+		if err := env.Client.Get(t.Context(), types.NamespacedName{Namespace: ns, Name: "main"}, &gw); err != nil {
+			return true
+		}
+		var s corev1.Secret
+		exists := env.Client.Get(t.Context(), types.NamespacedName{Namespace: ns, Name: "main-key"}, &s) == nil
+		return now.Generation != ds.Generation || now.Spec.Template.Annotations[publicKeyAnno] != publicKey ||
+			gw.Status.PublicKey != publicKey || (gone && exists)
+	}, 3*time.Second, 100*time.Millisecond)
+}
+
+func keyData(key wgdev.PrivateKey) map[string][]byte {
+	return map[string][]byte{"privateKey": []byte(key.Base64())}
+}
+
+func TestFreshGatewayGeneratesItsKey(t *testing.T) {
+	ns, gw, ds, key := readyWithGeneratedKey(t)
+	var secret corev1.Secret
+	require.True(t, get(t, ns, "main-key", &secret))
+	ownedBy(t, gw, &secret)
+	assert.Equal(t, key.PublicKey().String(), gw.Status.PublicKey)
+	assert.Equal(t, gw.Status.PublicKey, ds.Spec.Template.Annotations[publicKeyAnno])
+}
+
+func TestMissingGeneratedKeyIsNotReplaced(t *testing.T) { // Review Focus 3
+	ns, gw, ds, key := readyWithGeneratedKey(t)
+	p := key.PublicKey().String()
+
+	require.NoError(t, env.Client.Delete(t.Context(), &corev1.Secret{Namespace: ns, Name: "main-key"}))
+	poke(t, ns, "1")
+	eventuallyWithin(t, 5*time.Second, func(c *assert.CollectT) {
+		cur := gatewayOf(c, ns)
+		cond := condition(c, cur, v1alpha1.ConditionKeyReady, metav1.ConditionFalse, v1alpha1.ReasonGeneratedKeyMissing)
+		if cond != nil {
+			assert.Contains(c, cond.Message, "Secret main-key is missing")
+			assert.Contains(c, cond.Message, "public key "+p)
+			assert.Contains(c, cond.Message, "Restore the Secret from a backup")
+			assert.Contains(c, cond.Message, "delete the gateway and create it again")
+		}
+		condition(c, cur, v1alpha1.ConditionReady, metav1.ConditionFalse, v1alpha1.ReasonKeyNotReady)
+	})
+	untouched(t, ns, ds, p, true)
+	eventually(t, func(c *assert.CollectT) {
+		counts := eventCounts(eventsAbout(c, ns, "DialinGateway", "main"))
+		assert.EqualValues(c, 1, counts[eventKey{corev1.EventTypeWarning, v1alpha1.ConditionKeyReady, v1alpha1.ReasonGeneratedKeyMissing}])
+	})
+
+	// A restored Secret without owner is adopted; the DaemonSet is not rolled.
+	create(t, &corev1.Secret{Namespace: ns, Name: "main-key", Data: keyData(key)})
+	poke(t, ns, "2")
+	eventuallyWithin(t, 5*time.Second, func(c *assert.CollectT) {
+		condition(c, gatewayOf(c, ns), v1alpha1.ConditionKeyReady, metav1.ConditionTrue, v1alpha1.ReasonKeyReady)
+	})
+	var secret corev1.Secret
+	require.True(t, get(t, ns, "main-key", &secret))
+	ownedBy(t, gw, &secret)
+	var after appsv1.DaemonSet
+	require.True(t, get(t, ns, "main-gateway", &after))
+	assert.Equal(t, ds.Generation, after.Generation)
+}
+
+func TestForeignKeySecretIsNotUsed(t *testing.T) {
+	ns := setup(t)
+	other := true
+	secret := &corev1.Secret{Namespace: ns, Name: "main-key", Data: keyData(mustKey(t)),
+		OwnerReferences: []metav1.OwnerReference{{
+			APIVersion: v1alpha1.GroupVersion.String(), Kind: "DialinGateway", Name: "main",
+			UID: "00000000-0000-0000-0000-00000000dead", Controller: &other,
+		}}}
+	create(t, secret)
+	create(t, newGateway(ns, nextNodePort()))
+
+	eventually(t, func(c *assert.CollectT) {
+		cond := condition(c, gatewayOf(c, ns), v1alpha1.ConditionKeyReady, metav1.ConditionFalse, v1alpha1.ReasonSecretNotOwned)
+		if cond != nil {
+			assert.Contains(c, cond.Message, "DialinGateway main")
+			assert.Contains(c, cond.Message, "00000000-0000-0000-0000-00000000dead")
+			assert.Contains(c, cond.Message, "garbage collector")
+		}
+	})
+	absent(t, ns, "main-gateway", &appsv1.DaemonSet{})
+	var after corev1.Secret
+	require.True(t, get(t, ns, "main-key", &after))
+	assert.Equal(t, secret.ResourceVersion, after.ResourceVersion)
+
+	// The garbage collector, which envtest lacks (K12), removes the Secret.
+	require.NoError(t, env.Client.Delete(t.Context(), &corev1.Secret{Namespace: ns, Name: "main-key"}))
+	eventuallyWithin(t, 10*time.Second+5*time.Second, func(c *assert.CollectT) {
+		gw := gatewayOf(c, ns)
+		condition(c, gw, v1alpha1.ConditionKeyReady, metav1.ConditionTrue, v1alpha1.ReasonKeyReady)
+		var s corev1.Secret
+		if get(c, ns, "main-key", &s) {
+			ownedBy(c, gw, &s)
+		}
+	})
+}
+
+func mustKey(t *testing.T) wgdev.PrivateKey {
+	t.Helper()
+	key, err := wgdev.GeneratePrivateKey()
+	require.NoError(t, err)
+	return key
+}
+
+func TestChangedGeneratedKeyIsNotUsed(t *testing.T) { // Review Focus 3, the maintainer's review
+	ns, _, ds, key := readyWithGeneratedKey(t)
+	p, q := key.PublicKey().String(), mustKey(t)
+	qPublic := q.PublicKey().String()
+
+	updateSecret := func(change func(*corev1.Secret)) {
+		require.NoError(t, retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			var s corev1.Secret
+			if err := env.Client.Get(t.Context(), types.NamespacedName{Namespace: ns, Name: "main-key"}, &s); err != nil {
+				return err
+			}
+			change(&s)
+			return env.Client.Update(t.Context(), &s)
+		}))
+	}
+	changed := func(round string) {
+		poke(t, ns, round)
+		eventuallyWithin(t, 5*time.Second, func(c *assert.CollectT) {
+			cond := condition(c, gatewayOf(c, ns), v1alpha1.ConditionKeyReady, metav1.ConditionFalse, v1alpha1.ReasonGeneratedKeyChanged)
+			if cond != nil {
+				assert.Contains(c, cond.Message, "public key "+qPublic)
+				assert.Contains(c, cond.Message, "public key "+p)
+				assert.NotContains(c, cond.Message, q.Base64())
+				assert.NotContains(c, cond.Message, key.Base64())
+			}
+		})
+		untouched(t, ns, ds, p, false)
+	}
+
+	updateSecret(func(s *corev1.Secret) { s.Data = keyData(q) })
+	changed("1")
+
+	// Restored from a wrong backup, without owner: neither used nor adopted.
+	require.NoError(t, env.Client.Delete(t.Context(), &corev1.Secret{Namespace: ns, Name: "main-key"}))
+	create(t, &corev1.Secret{Namespace: ns, Name: "main-key", Data: keyData(q)})
+	changed("2")
+	var s corev1.Secret
+	require.True(t, get(t, ns, "main-key", &s))
+	assert.Empty(t, s.OwnerReferences)
+
+	updateSecret(func(s *corev1.Secret) { s.Data = keyData(key) })
+	poke(t, ns, "3")
+	eventuallyWithin(t, 5*time.Second, func(c *assert.CollectT) {
+		condition(c, gatewayOf(c, ns), v1alpha1.ConditionKeyReady, metav1.ConditionTrue, v1alpha1.ReasonKeyReady)
+	})
+}
