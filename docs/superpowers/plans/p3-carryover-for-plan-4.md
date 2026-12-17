@@ -293,6 +293,14 @@ None changes what the gateway does for a caller or a remote unless it says so.
     The controller's re-check then lets the older site win, so the newer, valid site loses `Accepted`.
     Proposed: skip only when the spec is unchanged, in the validators and in the match condition (`!has(object.metadata.deletionTimestamp) || object.spec != oldObject.spec`), with a test that a spec change on a deleting site is still checked.
 
+### After plan 3
+
+61. **Lint does not forbid the upstream `tun/netstack`** (2026-12-17).
+    The rule that nothing imports `golang.zx2c4.com/wireguard/tun/netstack` lives only in the plans; `make lint` does not check it.
+    `internal/netstack` is the copy whose `Close` is safe against a `WriteNotify` send that blocks, and every import must go there.
+    Add a depguard rule to `.golangci.yml` that denies the upstream package in all files, tests included; the failover spike under `docs/superpowers/spikes/` is a module of its own and is not linted.
+    Upstream state on 2026-12-17: the bug is still open on master; wireguard-go PR #134 fixes it. When a fix lands upstream, check whether `internal/netstack` can go back to the upstream package.
+
 ## Documents
 
 Plan 4's Sphinx documentation needs these, beyond the CRD and metrics reference:
