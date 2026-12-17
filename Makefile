@@ -69,7 +69,7 @@ test-slow: setup-envtest ## Run the slow unit tests (build tag slow), which wait
 
 .PHONY: test-capacity
 test-capacity: setup-envtest ## Run the capacity check (build tag capacity) of one gateway pod's data plane and its slice calls against the spec's target.
-	KUBEBUILDER_ASSETS="$(shell "$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" go test -tags capacity ./internal/capacity/ -run '^(TestCapacity|TestSliceCallsAtTheTarget)$$' -count=1 -timeout 15m -v
+	KUBEBUILDER_ASSETS="$(shell "$(ENVTEST)" use $(ENVTEST_K8S_VERSION) --bin-dir "$(LOCALBIN)" -p path)" go test -tags capacity ./internal/capacity/ -run '^(TestCapacity|TestSliceCallsAtTheTarget|TestSiteUpdatesAtTheTarget)$$' -count=1 -timeout 15m -v
 
 .PHONY: lint
 lint: golangci-lint ## Vet and lint with golangci-lint; .golangci.yml adds the slow and capacity tests' build tags.
