@@ -37,15 +37,19 @@ import (
 )
 
 // sweep deletes the slices and address states of the gateway that belong to
-// no gateway node. After a failure it sweeps again at the next pass.
+// no gateway node. After a failure the next sweep waits sweepRetryMin, then
+// twice as long at each failure up to sweepInterval; a success resets it.
 func (w *worker) sweep(ctx context.Context, gw *v1alpha1.DialinGateway, nodes []corev1.Node,
 	gatewayNodes sets.Set[string], now time.Time) {
 	err := errors.Join(w.sweepSlices(ctx, gw, gatewayNodes), w.sweepStates(ctx, gw, nodes, gatewayNodes))
 	if err != nil {
 		logError(ctx, err, "sweep the slices and address states of gone nodes")
+		w.sweepRetry = min(max(2*w.sweepRetry, sweepRetryMin), sweepInterval)
+		w.nextSweep = now.Add(w.sweepRetry)
 		return
 	}
-	w.lastSweep = now
+	w.sweepRetry = 0
+	w.nextSweep = now.Add(sweepInterval)
 }
 
 // sweepSlices deletes the gateway's slices whose node label matches no
@@ -100,12 +104,8 @@ func (w *worker) sweepStates(ctx context.Context, gw *v1alpha1.DialinGateway, no
 		if wanted.Has(cm.Name) || !isStateConfigMap(gw.Name, cm.Name) {
 			continue
 		}
-		store := &addrstate.ConfigMapStore{Client: w.members.Clientset, Namespace: cm.Namespace, Gateway: gw.Name, Name: cm.Name}
-		state, err := store.Load(ctx)
-		if err != nil && !errors.Is(err, addrstate.ErrInvalidState) {
-			errs = append(errs, err)
-			continue
-		}
+		// An unreadable state records no node, so it goes.
+		state, _ := addrstate.FromConfigMap(cm)
 		if gatewayNodes.Has(state.Node) {
 			continue
 		}

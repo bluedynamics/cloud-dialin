@@ -28,6 +28,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
+	"github.com/go-logr/logr/funcr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	coordinationv1 "k8s.io/api/coordination/v1"
@@ -629,6 +631,13 @@ func timerFixture(ns string) (client.Client, *k8sfake.Clientset, *testClock) {
 func startTimers(t *testing.T, cached client.Client, cs *k8sfake.Clientset, clk *testClock,
 	jumps []time.Duration, atListing func(n int)) (passDone func(n int)) {
 	t.Helper()
+	return startTimersIn(t, context.Background(), cached, cs, clk, jumps, atListing)
+}
+
+// startTimersIn is startTimers with the context the worker logs through.
+func startTimersIn(t *testing.T, parent context.Context, cached client.Client, cs *k8sfake.Clientset, clk *testClock,
+	jumps []time.Duration, atListing func(n int)) (passDone func(n int)) {
+	t.Helper()
 	var lists atomic.Int32
 	cs.PrependReactor("list", "leases", func(k8stesting.Action) (bool, runtime.Object, error) {
 		n := int(lists.Add(1))
@@ -641,7 +650,7 @@ func startTimers(t *testing.T, cached client.Client, cs *k8sfake.Clientset, clk 
 		return false, nil, nil
 	})
 	m := &controller.Members{Client: cached, Clientset: cs, Now: clk.Now}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(parent)
 	done := make(chan error, 1)
 	go func() { done <- m.Start(ctx) }()
 	t.Cleanup(func() {
@@ -883,4 +892,148 @@ func TestExpiredLeaseIsDeletedWithItsUIDAndVersion(t *testing.T) {
 	kept, err := cs.Tracker().Get(leases, ns, renewedMeanwhile)
 	require.NoError(t, err, "the Lease renewed between the list and the delete stays")
 	assert.Equal(t, "11", kept.(*coordinationv1.Lease).ResourceVersion)
+}
+
+// A sweep that fails waits 5 s, then 10, 20 and 40 s, and 60 s from then on;
+// a sweep that succeeds is followed by the next one 60 s later. The slice
+// list fails until list 10 of the Leases; the passes come at 0, 3, 5, 10, 15,
+// 25, 35, 55, 75, 100, 135, 160 and 195 s, so each sweep time (0, 5, 15, 35,
+// 75, 135 and 195 s) is a pass and a pass between two of them would see an
+// early sweep. Each lists the slices once: 7 lists, where a sweep at every
+// pass makes 13.
+func TestFailedSweepBacksOff(t *testing.T) {
+	const ns = "members-backoff"
+	cached, cs, clk := timerFixture(ns)
+	var mu sync.Mutex
+	sweeps := 0
+	var healed atomic.Bool
+	cs.PrependReactor("list", "endpointslices", func(k8stesting.Action) (bool, runtime.Object, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		sweeps++
+		if !healed.Load() {
+			return true, nil, errors.New("the list fails")
+		}
+		return false, nil, nil
+	})
+	var counts snapshots
+	jumps := []time.Duration{3, 2, 5, 5, 10, 10, 20, 20, 25, 35, 25, 35}
+	for i := range jumps {
+		jumps[i] *= time.Second
+	}
+	passDone := startTimers(t, cached, cs, clk, jumps, func(n int) {
+		if n == 10 {
+			healed.Store(true)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		counts.take(n, sweeps)
+	})
+
+	passDone(14)
+	assert.Equal(t, []int{1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7}, counts.afterPasses(13),
+		"sweeps after each pass: at 0, 5, 15, 35 and 75 s (failing), at 135 s (it succeeds), at 195 s")
+}
+
+// The sweep decides on the address states it listed: it reads none by name.
+func TestSweepReadsEachStateOnce(t *testing.T) {
+	const ns = "members-states"
+	cached, cs, clk := timerFixture(ns)
+	state := func(name, node string) *corev1.ConfigMap {
+		raw, err := json.Marshal(addrstate.State{Node: node})
+		require.NoError(t, err)
+		return &corev1.ConfigMap{
+			Namespace: ns, Name: name,
+			Labels: map[string]string{"dialin.bluedynamics.eu/gateway": "main", "app.kubernetes.io/managed-by": "cloud-dialin"},
+			Data:   map[string]string{"state.json": string(raw)},
+		}
+	}
+	name := func(addr string) string { return addrstate.ConfigMapName("main", netip.MustParseAddr(addr)) }
+	for _, cm := range []*corev1.ConfigMap{
+		state(name("203.0.113.1"), "worker-1"),
+		state(name("203.0.113.2"), "worker-1"),
+		state(name("203.0.113.3"), "gone-node"),
+	} {
+		require.NoError(t, cs.Tracker().Add(cm))
+	}
+	var mu sync.Mutex
+	gets, lists := 0, 0
+	cs.PrependReactor("get", "configmaps", func(k8stesting.Action) (bool, runtime.Object, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		gets++
+		return false, nil, nil
+	})
+	cs.PrependReactor("list", "configmaps", func(k8stesting.Action) (bool, runtime.Object, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		lists++
+		return false, nil, nil
+	})
+
+	passDone := startTimers(t, cached, cs, clk, nil, nil)
+	passDone(2)
+	mu.Lock()
+	listed, read := lists, gets
+	mu.Unlock()
+	assert.Equal(t, 1, listed, "the sweep lists the address states once")
+	assert.Zero(t, read, "and reads none by name")
+	remaining, err := cs.CoreV1().ConfigMaps(ns).List(t.Context(), metav1.ListOptions{})
+	require.NoError(t, err)
+	names := make([]string, 0, len(remaining.Items))
+	for i := range remaining.Items {
+		names = append(names, remaining.Items[i].Name)
+	}
+	assert.ElementsMatch(t, []string{name("203.0.113.1"), name("203.0.113.2")}, names, "only the gone node's state is deleted")
+}
+
+// A member that stays dead has its slices deleted every minute, and each
+// delete that fails is tried again at the next pass; the log says it once.
+// At verbosity 0: the first delete is one Info line, the delete a minute later
+// none, the first failure of a delete one error, the next two failures none,
+// and the success after them one Info line.
+func TestDeadMemberLogsQuietlyWhileItStaysDead(t *testing.T) {
+	const ns = "members-quiet"
+	cached, cs, clk := timerFixture(ns)
+	lease := memberLease(ns, "worker-1", "gw-old")
+	lease.Spec.LeaseDurationSeconds = new(int32(timerDuration / time.Second))
+	for _, obj := range []runtime.Object{lease, testSlice(ns, "acme", "worker-1", "gw-old")} {
+		require.NoError(t, cs.Tracker().Add(obj))
+	}
+	var calls atomic.Int32
+	cs.PrependReactor("delete-collection", "endpointslices", func(k8stesting.Action) (bool, runtime.Object, error) {
+		if n := calls.Add(1); n >= 3 && n <= 5 {
+			return true, nil, errors.New("the delete fails")
+		}
+		return false, nil, nil
+	})
+	var mu sync.Mutex
+	var lines []string
+	logger := funcr.New(func(prefix, args string) {
+		mu.Lock()
+		defer mu.Unlock()
+		lines = append(lines, prefix+" "+args)
+	}, funcr.Options{Verbosity: 0})
+	var logged snapshots
+	// Passes at 0, 300, 600 (the member is dead), 660, 720, 721, 722 and 723 s.
+	jumps := []time.Duration{300, 300, 60, 60, 1, 1, 1}
+	for i := range jumps {
+		jumps[i] *= time.Second
+	}
+	passDone := startTimersIn(t, logr.NewContext(t.Context(), logger), cached, cs, clk, jumps, func(n int) {
+		mu.Lock()
+		defer mu.Unlock()
+		logged.take(n, len(lines))
+	})
+
+	passDone(9)
+	assert.Equal(t, []int{0, 0, 1, 1, 2, 2, 2, 3}, logged.afterPasses(8),
+		"lines after each pass: Info at the first delete, an error at the first failure, Info at the first success after it")
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, lines, 3)
+	assert.Contains(t, lines[0], "deleted the slices of a dead member")
+	assert.Contains(t, lines[1], "delete the slices of a dead member")
+	assert.Contains(t, lines[1], "the delete fails")
+	assert.Contains(t, lines[2], "deleted the slices of a dead member")
 }

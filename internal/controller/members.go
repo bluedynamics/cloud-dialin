@@ -50,6 +50,9 @@ const (
 	// and the time between two sweeps of a gateway's slices and address
 	// states.
 	sweepInterval = 60 * time.Second
+	// sweepRetryMin is the first wait after a failed sweep; it doubles at
+	// each failure up to sweepInterval.
+	sweepRetryMin = 5 * time.Second
 	// changesBuffer is the capacity of each Changes channel.
 	changesBuffer = 64
 	// The API's defaults of memberLease, for gateways read without them.
@@ -264,11 +267,13 @@ type worker struct {
 	members *Members
 	key     types.NamespacedName
 
-	observer  *member.Observer
-	deleted   map[member.Member]time.Time // dead member → its last slice delete
-	lastSweep time.Time                   // zero before the first sweep
-	series    sets.Set[string]            // the nodes with a member_up series
-	pending   bool                        // a change waits to be sent on Changes
+	observer   *member.Observer
+	deleted    map[member.Member]time.Time // dead member → its last slice delete
+	failing    sets.Set[member.Member]     // dead members whose last slice delete failed
+	nextSweep  time.Time                   // zero before the first sweep
+	sweepRetry time.Duration               // the wait after the last failed sweep; 0 after a success
+	series     sets.Set[string]            // the nodes with a member_up series
+	pending    bool                        // a change waits to be sent on Changes
 }
 
 // run does a pass every renewInterval until ctx ends.
@@ -326,7 +331,7 @@ func (w *worker) pass(ctx context.Context) time.Duration {
 	dead := w.observer.Dead()
 	w.deleteDeadSlices(ctx, &gw, dead, now)
 	w.deleteExpiredLeases(ctx, &gw, current, leases.Items, dead)
-	if w.lastSweep.IsZero() || now.Sub(w.lastSweep) >= sweepInterval {
+	if !now.Before(w.nextSweep) {
 		// A node whose member is alive counts as a gateway node: the cache
 		// may not have its labels yet, and its pod writes slices and state.
 		w.sweep(ctx, &gw, nodes.Items, current.Union(w.aliveNodes(leases.Items)), now)
@@ -385,23 +390,44 @@ func (m *Members) send(key types.NamespacedName) bool {
 
 // deleteDeadSlices deletes the slices of each member that turned dead, and of
 // each member still dead whose last delete is sweepInterval back. A failed
-// delete is tried again at the next pass.
+// delete is tried again at the next pass, because callers reach a dead pod
+// until it succeeds. The first delete of a member and the first success after
+// a failure log at Info, the repeats and the later failures at V(1).
 func (w *worker) deleteDeadSlices(ctx context.Context, gw *v1alpha1.DialinGateway, dead []member.Member, now time.Time) {
 	o := epslices.Options{Client: w.members.Clientset, Namespace: gw.Namespace, Gateway: gw.Name}
+	log := logf.FromContext(ctx)
 	deleted := make(map[member.Member]time.Time, len(dead))
+	failing := sets.New[member.Member]()
 	for _, mem := range dead {
-		if last, ok := w.deleted[mem]; ok && now.Sub(last) < sweepInterval {
+		last, seen := w.deleted[mem]
+		if seen && now.Sub(last) < sweepInterval {
 			deleted[mem] = last
 			continue
 		}
+		wasFailing := w.failing.Has(mem)
 		if err := epslices.DeletePod(ctx, o, mem.Holder); err != nil {
-			logError(ctx, err, "delete the slices of a dead member", "node", mem.Node, "holder", mem.Holder)
+			failing.Insert(mem)
+			if wasFailing {
+				if ctx.Err() == nil {
+					log.V(1).Info("delete the slices of a dead member failed again", "node", mem.Node, "holder", mem.Holder, "error", err.Error())
+				}
+			} else {
+				logError(ctx, err, "delete the slices of a dead member", "node", mem.Node, "holder", mem.Holder)
+			}
+			if seen {
+				deleted[mem] = last
+			}
 			continue
 		}
-		logf.FromContext(ctx).Info("deleted the slices of a dead member", "node", mem.Node, "holder", mem.Holder)
+		if seen && !wasFailing {
+			log.V(1).Info("deleted the slices of a dead member again", "node", mem.Node, "holder", mem.Holder)
+		} else {
+			log.Info("deleted the slices of a dead member", "node", mem.Node, "holder", mem.Holder)
+		}
 		deleted[mem] = now
 	}
 	w.deleted = deleted
+	w.failing = failing
 }
 
 // deleteExpiredLeases deletes each expired Lease that belongs to no current
