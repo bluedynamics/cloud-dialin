@@ -1,0 +1,325 @@
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package epslices writes the EndpointSlices that tell a site's Service which
+// gateway pods hold the site, and removes the slices of dead or leaving pods.
+package epslices
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"log/slog"
+	"net/netip"
+	"strings"
+	"sync/atomic"
+
+	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes"
+	typeddiscovery "k8s.io/client-go/kubernetes/typed/discovery/v1"
+
+	"github.com/bluedynamics/cloud-dialin/api/v1alpha1"
+	"github.com/bluedynamics/cloud-dialin/internal/sites"
+)
+
+const (
+	// LabelGateway names the gateway a slice belongs to.
+	LabelGateway = "dialin.bluedynamics.eu/gateway"
+	// LabelSite names the site a slice serves.
+	LabelSite = "dialin.bluedynamics.eu/site"
+	// ManagedBy is the value of the managed-by label on every slice written here.
+	ManagedBy = "dialin.bluedynamics.eu"
+
+	labelServiceName = "kubernetes.io/service-name"
+	labelManagedBy   = "endpointslice.kubernetes.io/managed-by"
+
+	maxNameLength = 253
+	hashLength    = 10
+)
+
+// Desired is the slice a pod wants for one site.
+type Desired struct {
+	Site, ServiceName string
+	Ports             []sites.Port
+	Ready             bool
+	// SiteUID is the UID of the DialinSite; when set, the slice is owned by
+	// the site, so deleting the site removes it (C34).
+	SiteUID string
+}
+
+// Options configures a Writer and the helpers.
+type Options struct {
+	Client    kubernetes.Interface
+	Namespace string
+	Gateway   string
+	Node      string
+	Pod       string // the identity of this start of the pod, which its slices carry in LabelPod
+	Zone      string // "" when the node has no zone label
+	PodIP     netip.Addr
+	Logger    *slog.Logger
+}
+
+// Name returns the slice name "<serviceName>.<node>". A service name cannot
+// contain a dot, so two pairs never share a name. A name above 253 characters is
+// cut and ends in a hash of the full name.
+func Name(serviceName, node string) string {
+	full := serviceName + "." + node
+	if len(full) <= maxNameLength {
+		return full
+	}
+	sum := sha256.Sum256([]byte(full))
+	suffix := "-" + hex.EncodeToString(sum[:])[:hashLength]
+	cut := strings.TrimRight(full[:maxNameLength-len(suffix)], "-.")
+	return cut + suffix
+}
+
+// Build returns the slice for one site: one IPv4 endpoint, the pod, with one
+// TCP port per site port. With d.SiteUID set the site owns the slice; the
+// reference does not block the site's deletion, which would need update
+// permission on the site's finalizers (K3).
+func Build(d Desired, o Options) *discoveryv1.EndpointSlice {
+	ports := make([]discoveryv1.EndpointPort, 0, len(d.Ports))
+	for _, p := range d.Ports {
+		ports = append(ports, discoveryv1.EndpointPort{
+			Name:     new(p.Name),
+			Port:     new(int32(p.GatewayPort)),
+			Protocol: new(corev1.ProtocolTCP),
+		})
+	}
+	ep := discoveryv1.Endpoint{
+		Addresses: []string{o.PodIP.String()},
+		NodeName:  new(o.Node),
+		Conditions: discoveryv1.EndpointConditions{
+			Ready:       new(d.Ready),
+			Serving:     new(d.Ready),
+			Terminating: new(false),
+		},
+	}
+	if o.Zone != "" {
+		ep.Zone = new(o.Zone)
+	}
+	var owners []metav1.OwnerReference
+	if d.SiteUID != "" {
+		owners = []metav1.OwnerReference{{
+			APIVersion: v1alpha1.GroupVersion.String(), Kind: "DialinSite", Name: d.Site, UID: types.UID(d.SiteUID),
+		}}
+	}
+	return &discoveryv1.EndpointSlice{
+		Name:            Name(d.ServiceName, o.Node),
+		Namespace:       o.Namespace,
+		OwnerReferences: owners,
+		Labels: map[string]string{
+			labelServiceName: d.ServiceName,
+			labelManagedBy:   ManagedBy,
+			LabelGateway:     o.Gateway,
+			LabelSite:        d.Site,
+			LabelNode:        LabelValue(o.Node),
+			LabelPod:         LabelValue(o.Pod),
+		},
+		AddressType: discoveryv1.AddressTypeIPv4,
+		Endpoints:   []discoveryv1.Endpoint{ep},
+		Ports:       ports,
+	}
+}
+
+// Writer keeps the pod's slices equal to what the pod holds. Sync must be
+// called from one goroutine at a time; Resync may be called from any.
+type Writer struct {
+	opts   Options
+	resync atomic.Bool
+
+	// Only Sync and DeleteAll touch these.
+	cleared    bool                                  // the node's slices were deleted once
+	remembered map[string]*discoveryv1.EndpointSlice // by slice name; what the API last returned
+}
+
+// NewWriter returns a Writer. The first Sync deletes every slice of the
+// gateway labelled with this node, in one DeleteCollection, before it
+// creates any: a crashed predecessor on the node may have left them.
+func NewWriter(o Options) *Writer {
+	if o.Logger == nil {
+		o.Logger = slog.Default()
+	}
+	return &Writer{opts: o, remembered: map[string]*discoveryv1.EndpointSlice{}}
+}
+
+// Resync makes the next Sync read the API first, so a slice another pod removed
+// or changed is written again.
+func (w *Writer) Resync() { w.resync.Store(true) }
+
+func (o Options) slices() typeddiscovery.EndpointSliceInterface {
+	return o.Client.DiscoveryV1().EndpointSlices(o.Namespace)
+}
+
+// selector selects the gateway's managed slices whose label key has the
+// label value of name.
+func selector(o Options, key, name string) metav1.ListOptions {
+	return metav1.ListOptions{LabelSelector: labels.Set{
+		LabelGateway:   o.Gateway,
+		labelManagedBy: ManagedBy,
+		key:            LabelValue(name),
+	}.String()}
+}
+
+// Sync makes the API match desired for this node and returns the joined errors
+// of the slices that failed; one failure does not stop the others.
+func (w *Writer) Sync(ctx context.Context, desired []Desired) error {
+	if !w.cleared {
+		// The first Sync writes every slice afresh; a Resync asked for
+		// before it has nothing left to do.
+		w.resync.Store(false)
+		if err := w.clearNode(ctx); err != nil {
+			return err
+		}
+	} else if w.resync.Swap(false) {
+		if err := w.load(ctx); err != nil {
+			w.Resync()
+			return err
+		}
+	}
+	var errs []error
+	want := make(map[string]bool, len(desired))
+	for _, d := range desired {
+		s := Build(d, w.opts)
+		want[s.Name] = true
+		if err := w.write(ctx, d.Site, s); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	for name, old := range w.remembered {
+		if want[name] {
+			continue
+		}
+		if err := w.remove(ctx, name, old.Labels[LabelSite]); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// clearNode deletes every slice of the gateway labelled with this node, in
+// one call, and starts with nothing remembered.
+func (w *Writer) clearNode(ctx context.Context) error {
+	err := w.opts.slices().DeleteCollection(ctx, metav1.DeleteOptions{}, selector(w.opts, LabelNode, w.opts.Node))
+	if err != nil {
+		w.opts.Logger.Warn("delete the node's endpoint slices failed", "node", w.opts.Node, "error", err)
+		return err
+	}
+	w.remembered = map[string]*discoveryv1.EndpointSlice{}
+	w.cleared = true
+	w.opts.Logger.Info("deleted the node's endpoint slices before writing its own", "node", w.opts.Node)
+	return nil
+}
+
+// load replaces the remembered state with the slices the API holds for this
+// node, so that the next writes update or delete them.
+func (w *Writer) load(ctx context.Context) error {
+	list, err := w.opts.slices().List(ctx, selector(w.opts, LabelNode, w.opts.Node))
+	if err != nil {
+		w.opts.Logger.Warn("list endpoint slices failed", "node", w.opts.Node, "error", err)
+		return err
+	}
+	w.remembered = make(map[string]*discoveryv1.EndpointSlice, len(list.Items))
+	for i := range list.Items {
+		w.remembered[list.Items[i].Name] = &list.Items[i]
+	}
+	return nil
+}
+
+func sameContent(a, b *discoveryv1.EndpointSlice) bool {
+	return equality.Semantic.DeepEqual(a.Labels, b.Labels) &&
+		equality.Semantic.DeepEqual(a.OwnerReferences, b.OwnerReferences) &&
+		a.AddressType == b.AddressType &&
+		equality.Semantic.DeepEqual(a.Endpoints, b.Endpoints) &&
+		equality.Semantic.DeepEqual(a.Ports, b.Ports)
+}
+
+func (w *Writer) write(ctx context.Context, site string, s *discoveryv1.EndpointSlice) error {
+	log := w.opts.Logger.With("site", site, "node", w.opts.Node)
+	old, ok := w.remembered[s.Name]
+	if ok && sameContent(old, s) {
+		return nil
+	}
+	if ok {
+		s.ResourceVersion = old.ResourceVersion
+		got, err := w.opts.slices().Update(ctx, s, metav1.UpdateOptions{})
+		switch {
+		case err == nil:
+			w.remembered[s.Name] = got
+			log.Debug("updated endpoint slice")
+			return nil
+		case apierrors.IsNotFound(err):
+			s.ResourceVersion = ""
+		case apierrors.IsConflict(err):
+			w.Resync()
+			log.Warn("update endpoint slice failed", "error", err)
+			return err
+		default:
+			log.Warn("update endpoint slice failed", "error", err)
+			return err
+		}
+	}
+	got, err := w.opts.slices().Create(ctx, s, metav1.CreateOptions{})
+	if err != nil {
+		if apierrors.IsAlreadyExists(err) {
+			w.Resync()
+		}
+		log.Warn("create endpoint slice failed", "error", err)
+		return err
+	}
+	w.remembered[s.Name] = got
+	log.Info("created endpoint slice")
+	return nil
+}
+
+// remove deletes the slice name. A slice that is already gone is not an
+// error, and is not logged as deleted.
+func (w *Writer) remove(ctx context.Context, name, site string) error {
+	err := w.opts.slices().Delete(ctx, name, metav1.DeleteOptions{})
+	switch {
+	case err == nil:
+		w.opts.Logger.Info("deleted endpoint slice", "site", site, "node", w.opts.Node)
+	case !apierrors.IsNotFound(err):
+		w.opts.Logger.Warn("delete endpoint slice failed", "site", site, "node", w.opts.Node, "error", err)
+		return err
+	}
+	delete(w.remembered, name)
+	return nil
+}
+
+// DeleteAll deletes every slice of this pod, in one DeleteCollection, and
+// forgets what the Writer remembered; the drain calls it.
+func (w *Writer) DeleteAll(ctx context.Context) error {
+	err := DeletePod(ctx, w.opts, w.opts.Pod)
+	w.remembered = map[string]*discoveryv1.EndpointSlice{}
+	w.cleared = false
+	return err
+}
+
+// DeletePod deletes the gateway's slices labelled with pod, in one DeleteCollection.
+// Of o it uses Client, Namespace and Gateway. pod is the identity of one start
+// of a pod; each start, also a container restart in place, has a new one, so
+// the call never hits the slices of a later start on the node.
+func DeletePod(ctx context.Context, o Options, pod string) error {
+	return o.slices().DeleteCollection(ctx, metav1.DeleteOptions{}, selector(o, LabelPod, pod))
+}

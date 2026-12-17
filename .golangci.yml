@@ -1,0 +1,107 @@
+version: "2"
+run:
+  allow-parallel-runners: true
+  # The slow unit tests (make test-slow) and the capacity check
+  # (make test-capacity) are linted with the rest.
+  build-tags:
+    - slow
+    - capacity
+linters:
+  default: none
+  enable:
+    - copyloopvar
+    - depguard
+    - dupl
+    - errcheck
+    - forbidigo
+    - ginkgolinter
+    - goconst
+    - gocyclo
+    - govet
+    - ineffassign
+    - lll
+    - modernize
+    - misspell
+    - nakedret
+    - prealloc
+    - revive
+    - staticcheck
+    - unconvert
+    - unparam
+    - unused
+    - gosec
+  settings:
+    depguard:
+      rules:
+        test-helpers:
+          list-mode: lax
+          files:
+            - "!$test"
+          deny:
+            - pkg: github.com/bluedynamics/cloud-dialin/internal/wgtest
+              desc: test helpers; import them from _test.go files only
+            - pkg: github.com/bluedynamics/cloud-dialin/internal/k8stest
+              desc: test helpers; import them from _test.go files only
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: ^netstack\.Net\.ListenTCPAddrPort$
+          pkg: ^github\.com/bluedynamics/cloud-dialin/internal/netstack$
+          msg: nothing may listen on the tunnel; only internal/netstack and internal/wgtest call it
+        - pattern: ^(print|println)$
+          msg: the builtins print and println write raw lines to stderr; use the structured logger
+    revive:
+      rules:
+        - name: comment-spacings
+        - name: import-shadowing
+        - name: exported
+          severity: warning
+    modernize:
+      disable:
+        - omitzero
+    gosec:
+      excludes:
+        - G204  # subprocess launched with variable
+        - G304  # file inclusion via variable — expected for config/secret file reads
+        - G104  # errors unhandled — covered more precisely by errcheck linter
+        - G115  # integer overflow conversion — false positive in range-safe contexts
+  exclusions:
+    generated: lax
+    rules:
+      - linters:
+          - lll
+        path: api/*
+      - linters:
+          - dupl
+          - lll
+        path: internal/*
+      - linters:
+          - gosec
+          - errcheck
+        path: _test\.go
+      # Deferred Close/Flush calls: errors are unactionable in defer context
+      - linters:
+          - errcheck
+        text: "Error return value of .*(Close|Flush).* is not checked"
+      # Only the netstack itself and the test remotes listen in a netstack.
+      - linters:
+          - forbidigo
+        path: internal/(netstack|wgtest)/
+      # Repeated test constants: goconst in test files adds noise
+      - linters:
+          - goconst
+        path: _test\.go
+    paths:
+      - third_party$
+      - builtin$
+      - examples$
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  exclusions:
+    generated: lax
+    paths:
+      - third_party$
+      - builtin$
+      - examples$

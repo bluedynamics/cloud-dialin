@@ -1,0 +1,15 @@
+[18:16:54] === R2-wait: standby-wait ===
+[18:17:00] tunnel up via poda; client's NAT address as poda sees it: 203.0.113.1:39412
+[R2-wait] first datagram from 203.0.113.1:39412 after 0.1s
+[R2-wait] OK: traffic flows 0.1s after the switch
+[18:17:10] client: last handshake 0s ago
+[18:17:10] nodeb conntrack for udp/51820:
+udp      17 29 src=203.0.113.1 dst=203.0.113.100 sport=39412 dport=51820 src=10.244.2.2 dst=203.0.113.1 sport=51820 dport=39412 mark=0 use=1
+[18:17:10] === R2-early: standby-early ===
+[18:17:16] tunnel up via poda; client's NAT address as poda sees it: 203.0.113.1:35575
+[R2-early] FAIL: no success within 90s
+[18:18:56] client: last handshake 100s ago
+[18:18:56] nodeb conntrack for udp/51820:
+udp      17 27 src=10.244.2.2 dst=203.0.113.1 sport=51820 dport=35575 [UNREPLIED] src=203.0.113.1 dst=203.0.113.12 sport=35575 dport=51820 mark=0 use=1
+udp      17 15 src=203.0.113.1 dst=203.0.113.100 sport=35575 dport=51820 [UNREPLIED] src=10.244.2.2 dst=203.0.113.1 sport=51820 dport=32062 mark=0 use=1
+[18:18:56] done

@@ -1,0 +1,22 @@
+# The API server refuses this CRD: its CEL rule does not compile.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: refuseds.test.dialin.bluedynamics.eu
+spec:
+  group: test.dialin.bluedynamics.eu
+  names:
+    kind: Refused
+    listKind: RefusedList
+    plural: refuseds
+    singular: refused
+  scope: Namespaced
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          x-kubernetes-validations:
+            - rule: "self.nope("

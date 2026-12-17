@@ -1,0 +1,17 @@
+Warning: writing to world accessible file.
+Consider setting the umask to 077 and trying again.
+Warning: writing to world accessible file.
+Consider setting the umask to 077 and trying again.
+[17:46:37] === S2: proactive-vip ===
+[17:46:43] tunnel up via gwa; client's NAT address as gwa sees it: 203.0.113.1:48605
+[S2] OK: traffic flows 0.0s after the switch
+[17:46:53] client endpoint now: 203.0.113.100:51820
+[17:46:53] === S1: proactive-nodeip ===
+[17:46:59] tunnel up via gwa; client's NAT address as gwa sees it: 203.0.113.1:59294
+[S1] FAIL: no success within 90s
+[17:48:39] client endpoint now: 203.0.113.100:51820
+[17:48:39] === S0: passive ===
+[17:48:45] tunnel up via gwa; client's NAT address as gwa sees it: 203.0.113.1:48980
+[S0] OK: traffic flows 125.6s after the switch
+[17:51:01] client endpoint now: 203.0.113.100:51820
+[17:51:01] done

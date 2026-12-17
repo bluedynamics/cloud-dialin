@@ -1,0 +1,26 @@
+# No default CNI and no kube-proxy: Cilium (installed by install-cilium.sh)
+# replaces both, as on the production target.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+networking:
+  disableDefaultCNI: true
+  kubeProxyMode: none
+  podSubnet: 10.244.0.0/16
+nodes:
+  - role: control-plane
+  - role: worker
+    labels:
+      dialin.bluedynamics.eu/gateway: main
+      topology.kubernetes.io/zone: zone-a
+  - role: worker
+    labels:
+      dialin.bluedynamics.eu/gateway: main
+      topology.kubernetes.io/zone: zone-a
+  - role: worker
+    labels:
+      dialin.bluedynamics.eu/gateway: main
+      topology.kubernetes.io/zone: zone-b
+  - role: worker
+    labels:
+      dialin.bluedynamics.eu/gateway: main
+      topology.kubernetes.io/zone: zone-b

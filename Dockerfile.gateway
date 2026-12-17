@@ -1,0 +1,27 @@
+# Build the gateway binary
+# Override BASE_IMAGE to build from another registry, e.g. docker.io/library/golang:1.27
+ARG BASE_IMAGE=golang:1.27
+FROM ${BASE_IMAGE} AS builder
+ARG TARGETOS
+ARG TARGETARCH
+
+WORKDIR /workspace
+COPY go.mod go.mod
+COPY go.sum go.sum
+RUN go mod download
+
+# Copy the Go source (relies on .dockerignore to filter)
+COPY . .
+
+RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -o gateway ./cmd/gateway
+
+# Use distroless as minimal base image to package the gateway binary
+FROM gcr.io/distroless/static:nonroot
+LABEL org.opencontainers.image.title="cloud-dialin-gateway" \
+      org.opencontainers.image.source="https://github.com/bluedynamics/cloud-dialin" \
+      org.opencontainers.image.licenses="Apache-2.0"
+WORKDIR /
+COPY --from=builder /workspace/gateway .
+USER 65532:65532
+
+ENTRYPOINT ["/gateway"]

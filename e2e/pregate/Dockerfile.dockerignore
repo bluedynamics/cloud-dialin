@@ -1,0 +1,6 @@
+# The repo's .dockerignore drops the spike's go.mod and go.sum; this one
+# applies to e2e/pregate/Dockerfile only.
+**
+!docs/superpowers/spikes/2026-12-09-failover/gw/*.go
+!docs/superpowers/spikes/2026-12-09-failover/gw/go.mod
+!docs/superpowers/spikes/2026-12-09-failover/gw/go.sum
