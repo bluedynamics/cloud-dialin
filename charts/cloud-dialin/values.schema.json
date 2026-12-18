@@ -3,6 +3,7 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "global": {"type": "object"},
     "replicaCount": {"type": "integer", "minimum": 1},
     "image": {
       "type": "object",
@@ -69,6 +70,61 @@
       "properties": {
         "enabled": {"type": "boolean"},
         "readerSubjects": {"type": "array", "items": {"type": "object"}}
+      }
+    },
+    "monitoring": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "podMonitor": {"$ref": "#/definitions/scrape"},
+        "serviceMonitor": {"$ref": "#/definitions/scrape"},
+        "prometheusRule": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "labels": {"type": "object"},
+            "alerts": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "siteDown": {"$ref": "#/definitions/alert"},
+                "siteNotZoneRedundant": {"$ref": "#/definitions/alert"},
+                "gatewayServerGone": {"$ref": "#/definitions/alert"},
+                "duplicateIdentity": {"$ref": "#/definitions/alert"}
+              }
+            }
+          }
+        },
+        "dashboards": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "labels": {"type": "object"},
+            "annotations": {"type": "object"}
+          }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "scrape": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "interval": {"type": "string", "minLength": 1},
+        "labels": {"type": "object"}
+      }
+    },
+    "alert": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "for": {"type": "string", "minLength": 1},
+        "severity": {"type": "string", "minLength": 1}
       }
     }
   }

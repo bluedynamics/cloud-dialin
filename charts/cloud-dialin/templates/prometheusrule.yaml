@@ -1,0 +1,68 @@
+{{- if .Values.monitoring.prometheusRule.enabled }}
+{{- $alerts := .Values.monitoring.prometheusRule.alerts }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "cloud-dialin.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "cloud-dialin.labels" . | nindent 4 }}
+    {{- with .Values.monitoring.prometheusRule.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    {{- /* The 5 minute average first: a 30 day rule then reads 8,640 points a
+    series, not one a scrape, and a scrape gap leaves a hole, not a zero. */}}
+    - name: cloud-dialin-availability
+      interval: 5m
+      rules:
+        - record: dialin_site:ready:avg5m
+          expr: avg_over_time(dialin_site_ready[5m])
+        - record: dialin_site:availability:ratio_1d
+          expr: avg_over_time(dialin_site:ready:avg5m[1d])
+        - record: dialin_site:availability:ratio_7d
+          expr: avg_over_time(dialin_site:ready:avg5m[7d])
+        - record: dialin_site:availability:ratio_30d
+          expr: avg_over_time(dialin_site:ready:avg5m[30d])
+    {{- if or $alerts.siteDown.enabled $alerts.siteNotZoneRedundant.enabled $alerts.gatewayServerGone.enabled $alerts.duplicateIdentity.enabled }}
+    - name: cloud-dialin-alerts
+      rules:
+        {{- if $alerts.siteDown.enabled }}
+        - alert: DialinSiteDown
+          expr: dialin_site_condition{condition="Ready"} == 0
+          for: {{ $alerts.siteDown.for }}
+          labels:
+            severity: {{ $alerts.siteDown.severity }}
+          annotations:
+            summary: {{ `Site {{ $labels.site }} of gateway {{ $labels.gateway }} in {{ $labels.namespace }} is not ready: {{ $labels.reason }}` | quote }}
+        {{- end }}
+        {{- if $alerts.siteNotZoneRedundant.enabled }}
+        - alert: DialinSiteNotZoneRedundant
+          expr: dialin_site_zones < 2
+          for: {{ $alerts.siteNotZoneRedundant.for }}
+          labels:
+            severity: {{ $alerts.siteNotZoneRedundant.severity }}
+          annotations:
+            summary: {{ `Site {{ $labels.site }} of gateway {{ $labels.gateway }} in {{ $labels.namespace }} has connected peers in fewer than two zones` | quote }}
+        {{- end }}
+        {{- if $alerts.gatewayServerGone.enabled }}
+        - alert: DialinGatewayServerGone
+          expr: dialin_gateway_member_up == 0
+          for: {{ $alerts.gatewayServerGone.for }}
+          labels:
+            severity: {{ $alerts.gatewayServerGone.severity }}
+          annotations:
+            summary: {{ `Gateway {{ $labels.gateway }} in {{ $labels.namespace }} has lost its server on node {{ $labels.node }}` | quote }}
+        {{- end }}
+        {{- if $alerts.duplicateIdentity.enabled }}
+        - alert: DialinDuplicateIdentity
+          expr: dialin_peer_held_pods > 1
+          for: {{ $alerts.duplicateIdentity.for }}
+          labels:
+            severity: {{ $alerts.duplicateIdentity.severity }}
+          annotations:
+            summary: {{ `Peer {{ $labels.peer }} of site {{ $labels.site }} (gateway {{ $labels.gateway }}, {{ $labels.namespace }}) is held by more than one pod: two remotes share one identity` | quote }}
+        {{- end }}
+    {{- end }}
+{{- end }}

@@ -58,6 +58,12 @@ var (
 	}, slices.Concat(siteLabels, []string{"peer"}))
 )
 
+// MetricNames returns the names of the controller's own metrics: dialin_site_ready,
+// dialin_site_zones, dialin_site_condition, dialin_peer_held_pods, dialin_gateway_member_up.
+func MetricNames() []string {
+	return []string{"dialin_site_ready", "dialin_site_zones", "dialin_site_condition", "dialin_peer_held_pods", "dialin_gateway_member_up"}
+}
+
 func init() {
 	metrics.Registry.MustRegister(siteReady, siteZones, siteCondition, peerHeldPods)
 }

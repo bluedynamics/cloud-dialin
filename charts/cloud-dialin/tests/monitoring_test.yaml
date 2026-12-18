@@ -1,0 +1,150 @@
+suite: monitoring
+templates:
+  - templates/podmonitor.yaml
+  - templates/servicemonitor.yaml
+  - templates/prometheusrule.yaml
+  - templates/dashboards.yaml
+release:
+  name: cloud-dialin
+  namespace: cloud-dialin-system
+tests:
+  - it: renders nothing by default
+    asserts:
+      - hasDocuments: {count: 0}
+  - it: accepts the global values of an umbrella chart
+    set:
+      global: {anything: here}
+    asserts:
+      - hasDocuments: {count: 0}
+
+  - it: scrapes the gateway pods in any namespace
+    template: templates/podmonitor.yaml
+    set:
+      monitoring.podMonitor.enabled: true
+    asserts:
+      - isKind: {of: PodMonitor}
+      - equal: {path: metadata.name, value: cloud-dialin-gateway}
+      - equal:
+          path: spec.selector.matchLabels
+          value: {app.kubernetes.io/name: cloud-dialin-gateway}
+      - equal: {path: spec.namespaceSelector.any, value: true}
+      - equal: {path: "spec.podMetricsEndpoints[0].port", value: metrics}
+      - equal: {path: "spec.podMetricsEndpoints[0].interval", value: 30s}
+  - it: sets the interval and the labels of the PodMonitor
+    template: templates/podmonitor.yaml
+    set:
+      monitoring.podMonitor.enabled: true
+      monitoring.podMonitor.interval: 1m
+      monitoring.podMonitor.labels: {release: prometheus}
+    asserts:
+      - equal: {path: "spec.podMetricsEndpoints[0].interval", value: 1m}
+      - equal: {path: metadata.labels.release, value: prometheus}
+
+  - it: scrapes the controller over https with the scraper's token
+    template: templates/servicemonitor.yaml
+    set:
+      monitoring.serviceMonitor.enabled: true
+    asserts:
+      - isKind: {of: ServiceMonitor}
+      - equal: {path: "spec.endpoints[0].port", value: https}
+      - equal: {path: "spec.endpoints[0].scheme", value: https}
+      - equal: {path: "spec.endpoints[0].bearerTokenFile", value: /var/run/secrets/kubernetes.io/serviceaccount/token}
+      - equal: {path: "spec.endpoints[0].tlsConfig.insecureSkipVerify", value: true}
+      - equal: {path: "spec.endpoints[0].interval", value: 30s}
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            app.kubernetes.io/name: cloud-dialin
+            app.kubernetes.io/instance: cloud-dialin
+            app.kubernetes.io/component: controller
+      - equal: {path: spec.namespaceSelector.matchNames, value: [cloud-dialin-system]}
+  - it: renders no ServiceMonitor without the metrics Service
+    template: templates/servicemonitor.yaml
+    set:
+      monitoring.serviceMonitor.enabled: true
+      metrics.enabled: false
+    asserts:
+      - hasDocuments: {count: 0}
+
+  - it: records the availability and defines the four alerts
+    template: templates/prometheusrule.yaml
+    set:
+      monitoring.prometheusRule.enabled: true
+    asserts:
+      - isKind: {of: PrometheusRule}
+      - equal: {path: "spec.groups[0].name", value: cloud-dialin-availability}
+      - equal: {path: "spec.groups[0].interval", value: 5m}
+      - equal: {path: "spec.groups[0].rules[0].record", value: "dialin_site:ready:avg5m"}
+      - equal: {path: "spec.groups[0].rules[0].expr", value: "avg_over_time(dialin_site_ready[5m])"}
+      - equal: {path: "spec.groups[0].rules[1].record", value: "dialin_site:availability:ratio_1d"}
+      - equal: {path: "spec.groups[0].rules[1].expr", value: "avg_over_time(dialin_site:ready:avg5m[1d])"}
+      - equal: {path: "spec.groups[0].rules[2].record", value: "dialin_site:availability:ratio_7d"}
+      - equal: {path: "spec.groups[0].rules[3].record", value: "dialin_site:availability:ratio_30d"}
+      - lengthEqual: {path: "spec.groups[0].rules", count: 4}
+      - equal: {path: "spec.groups[1].name", value: cloud-dialin-alerts}
+      - lengthEqual: {path: "spec.groups[1].rules", count: 4}
+      - equal: {path: "spec.groups[1].rules[0].alert", value: DialinSiteDown}
+      - equal: {path: "spec.groups[1].rules[0].expr", value: 'dialin_site_condition{condition="Ready"} == 0'}
+      - equal: {path: "spec.groups[1].rules[0].for", value: 2m}
+      - equal: {path: "spec.groups[1].rules[0].labels.severity", value: critical}
+      - equal: {path: "spec.groups[1].rules[1].alert", value: DialinSiteNotZoneRedundant}
+      - equal: {path: "spec.groups[1].rules[1].expr", value: "dialin_site_zones < 2"}
+      - equal: {path: "spec.groups[1].rules[1].for", value: 15m}
+      - equal: {path: "spec.groups[1].rules[2].alert", value: DialinGatewayServerGone}
+      - equal: {path: "spec.groups[1].rules[2].expr", value: "dialin_gateway_member_up == 0"}
+      - equal: {path: "spec.groups[1].rules[2].for", value: 5m}
+      - equal: {path: "spec.groups[1].rules[3].alert", value: DialinDuplicateIdentity}
+      - equal: {path: "spec.groups[1].rules[3].expr", value: "dialin_peer_held_pods > 1"}
+      - equal: {path: "spec.groups[1].rules[3].labels.severity", value: warning}
+  - it: leaves out a disabled alert
+    template: templates/prometheusrule.yaml
+    set:
+      monitoring.prometheusRule.enabled: true
+      monitoring.prometheusRule.alerts.siteDown.enabled: false
+    asserts:
+      - lengthEqual: {path: "spec.groups[1].rules", count: 3}
+      - equal: {path: "spec.groups[1].rules[0].alert", value: DialinSiteNotZoneRedundant}
+  - it: drops the alert group when every alert is disabled
+    template: templates/prometheusrule.yaml
+    set:
+      monitoring.prometheusRule.enabled: true
+      monitoring.prometheusRule.alerts.siteDown.enabled: false
+      monitoring.prometheusRule.alerts.siteNotZoneRedundant.enabled: false
+      monitoring.prometheusRule.alerts.gatewayServerGone.enabled: false
+      monitoring.prometheusRule.alerts.duplicateIdentity.enabled: false
+    asserts:
+      - lengthEqual: {path: spec.groups, count: 1}
+  - it: takes for and severity from the values
+    template: templates/prometheusrule.yaml
+    set:
+      monitoring.prometheusRule.enabled: true
+      monitoring.prometheusRule.labels: {release: prometheus}
+      monitoring.prometheusRule.alerts.siteDown.for: 10m
+      monitoring.prometheusRule.alerts.siteDown.severity: page
+    asserts:
+      - equal: {path: "spec.groups[1].rules[0].for", value: 10m}
+      - equal: {path: "spec.groups[1].rules[0].labels.severity", value: page}
+      - equal: {path: metadata.labels.release, value: prometheus}
+
+  - it: ships two dashboards as labelled ConfigMaps
+    template: templates/dashboards.yaml
+    set:
+      monitoring.dashboards.enabled: true
+    asserts:
+      - hasDocuments: {count: 2}
+      - isKind: {of: ConfigMap}
+      - equal: {path: metadata.labels.grafana_dashboard, value: "1"}
+      - exists: {path: 'data["overview.json"]'}
+        documentIndex: 0
+      - exists: {path: 'data["site.json"]'}
+        documentIndex: 1
+  - it: takes the labels and annotations of the dashboards from the values
+    template: templates/dashboards.yaml
+    set:
+      monitoring.dashboards.enabled: true
+      monitoring.dashboards.labels: {my_sidecar: "yes", grafana_dashboard: null}
+      monitoring.dashboards.annotations: {folder: /tmp/dashboards}
+    asserts:
+      - equal: {path: metadata.labels.my_sidecar, value: "yes"}
+      - notExists: {path: metadata.labels.grafana_dashboard}
+      - equal: {path: metadata.annotations.folder, value: /tmp/dashboards}

@@ -62,3 +62,41 @@ metrics:
   # Subjects bound to the metrics-reader ClusterRole, for example a
   # Prometheus ServiceAccount: [{kind: ServiceAccount, name: ..., namespace: ...}].
   readerSubjects: []
+
+# Everything here is off by default: the CRDs of the Prometheus Operator and
+# a Grafana sidecar are the cluster's business, not the chart's.
+monitoring:
+  # Scrapes the gateway pods' own metrics (port "metrics") in every
+  # namespace, because the gateways live in the namespaces of their owners.
+  # labels: what your Prometheus selects monitors by.
+  podMonitor:
+    enabled: false
+    interval: 30s
+    labels: {}
+  # Scrapes the controller's dialin_site_* series over HTTPS, with the
+  # scraping ServiceAccount's token. The controller accepts that token only
+  # from a subject bound to the metrics-reader ClusterRole: list the
+  # Prometheus ServiceAccount in metrics.readerSubjects, or the scrape gets 403.
+  # Needs metrics.enabled.
+  serviceMonitor:
+    enabled: false
+    interval: 30s
+    labels: {}
+  # The availability recording rules and four example alerts. Which alerts a
+  # deployment wants is its own decision: each has an enabled flag.
+  prometheusRule:
+    enabled: false
+    labels: {}
+    alerts:
+      # One alert per site and reason, so a changed reason starts "for" again.
+      siteDown: {enabled: true, for: 2m, severity: critical}
+      siteNotZoneRedundant: {enabled: true, for: 15m, severity: warning}
+      gatewayServerGone: {enabled: true, for: 5m, severity: warning}
+      duplicateIdentity: {enabled: true, for: 5m, severity: warning}
+  # Two dashboards as ConfigMaps for the Grafana sidecar. Helm merges labels with
+  # the default, so a sidecar that selects another label needs
+  # grafana_dashboard: null to drop it.
+  dashboards:
+    enabled: false
+    labels: {grafana_dashboard: "1"}
+    annotations: {}
