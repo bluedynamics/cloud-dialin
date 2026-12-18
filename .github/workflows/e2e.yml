@@ -94,6 +94,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Free disk space
+        # The image builds, the Go caches and the kind nodes fill the runner's
+        # disk; the preinstalled SDKs removed here are not used.
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -104,6 +111,9 @@ jobs:
         run: sudo modprobe wireguard
       - run: make e2e-cluster CNI=${{ matrix.cni }}
       - run: make test-e2e CNI=${{ matrix.cni }}
+      - name: Show disk usage
+        if: always()
+        run: df -h / && docker system df
       - name: Dump the cluster
         if: failure()
         run: e2e/setup/dump.sh cloud-dialin-${{ matrix.cni }} e2e-dump
