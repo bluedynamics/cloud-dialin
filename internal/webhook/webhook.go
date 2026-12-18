@@ -148,6 +148,10 @@ func (v *SiteValidator) validate(ctx context.Context, site *v1alpha1.DialinSite)
 
 // foreignService returns an error when a Service of the site's Service name
 // exists that the site does not control: the controller would take it over.
+// validate.Conflicts compares Service names only among the sites of one
+// gateway, so the sites of two gateways in a namespace collide only once one
+// Service exists. This check then refuses the second site, and the
+// controller's ServiceNameConflict catches one that got through.
 func (v *SiteValidator) foreignService(ctx context.Context, site *v1alpha1.DialinSite) (*field.Error, error) {
 	name := validate.ServiceName(site)
 	svc := &corev1.Service{}
@@ -165,10 +169,7 @@ func (v *SiteValidator) foreignService(ctx context.Context, site *v1alpha1.Diali
 }
 
 // ownedBySite reports whether the controller owner of svc is a DialinSite of
-// the site's name. It compares the full APIVersion, not only the group. Service names are checked for conflicts only among the sites
-// of one gateway (validate.Conflicts); the sites of two gateways in a
-// namespace collide only once one Service exists, which this check and the
-// controller's ServiceNameConflict then catch.
+// the site's name. It compares the full APIVersion, not only the group.
 func ownedBySite(svc *corev1.Service, site *v1alpha1.DialinSite) bool {
 	owner := metav1.GetControllerOf(svc)
 	return owner != nil && owner.Kind == "DialinSite" && owner.Name == site.Name &&
