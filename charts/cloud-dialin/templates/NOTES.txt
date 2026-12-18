@@ -6,7 +6,9 @@ it the controller's pods stay in ContainerCreating, waiting for the certificate 
 
 The CRDs in crds/ are installed with the first install only. Helm neither
 upgrades nor deletes them: apply a new chart version's CRDs by hand
-(kubectl apply --server-side -f crds/ in the unpacked chart) before you upgrade.
+(kubectl apply --server-side --force-conflicts -f crds/ in the unpacked chart)
+before you upgrade. Helm created the CRDs with its own field manager, so a
+server-side apply of changed fields conflicts without --force-conflicts.
 
 Check the controller:
 

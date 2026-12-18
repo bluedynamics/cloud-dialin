@@ -90,6 +90,7 @@ monitoring:
     alerts:
       # One alert per site and reason, so a changed reason starts "for" again.
       siteDown: {enabled: true, for: 2m, severity: critical}
+      # Fires for every site on a cluster with one zone: disable it there.
       siteNotZoneRedundant: {enabled: true, for: 15m, severity: warning}
       gatewayServerGone: {enabled: true, for: 5m, severity: warning}
       duplicateIdentity: {enabled: true, for: 5m, severity: warning}
