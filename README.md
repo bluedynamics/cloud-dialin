@@ -11,8 +11,7 @@ and nothing else of the tunnel is reachable, in either direction.
 It is a reverse port-forward gateway, not a VPN.
 
 > **Status:** alpha, under active development. The API (`v1alpha1`) may
-> still change. Released images, a Helm chart and user documentation are
-> not available yet.
+> still change. User documentation is not available yet.
 
 ## Features
 
@@ -35,6 +34,25 @@ It is a reverse port-forward gateway, not a VPN.
   a site, enforced with NetworkPolicies.
 - **Observability:** per-site and per-port status in the resources, Events,
   and Prometheus metrics for tunnels, probes and proxied connections.
+
+## Installation
+
+cloud-dialin needs Kubernetes 1.31 or later and
+[cert-manager](https://cert-manager.io), which issues the certificate of the
+controller's admission webhook.
+
+```sh
+helm install cloud-dialin oci://ghcr.io/bluedynamics/charts/cloud-dialin \
+  --namespace cloud-dialin-system --create-namespace
+```
+
+The chart installs the controller; the controller runs the gateway pods.
+Both images, `ghcr.io/bluedynamics/cloud-dialin-controller` and
+`ghcr.io/bluedynamics/cloud-dialin-gateway`, are built for `linux/amd64` and
+`linux/arm64`. The chart's `values.yaml` lists its options, among them a
+PodMonitor, a ServiceMonitor, alerting rules and Grafana dashboards, all off
+by default. Helm installs the CRDs with the first install only: before an
+upgrade, apply the new version's CRDs by hand, as the chart's notes explain.
 
 ## Example
 
