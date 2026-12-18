@@ -72,7 +72,7 @@ const mainEnv = "CLOUD_DIALIN_GATEWAY_MAIN"
 const (
 	testGateway = "main"
 	testNode    = "worker-1"
-	testZone    = "fsn1"
+	testZone    = "zone-a"
 	testPod     = "main-gateway-x7k2p"
 )
 
@@ -439,7 +439,7 @@ func TestStartWithoutController(t *testing.T) {
 	f := newFixture(t, false, addrstate.ConfigMapName(testGateway, testAddress))
 	f.updateGatewayStatus(t, func(gw *v1alpha1.DialinGateway) {
 		gw.Status.Endpoints = []v1alpha1.GatewayEndpoint{
-			{Node: "worker-0", Address: "203.0.113.10:31820", Zone: "nbg1"},
+			{Node: "worker-0", Address: "203.0.113.10:31820", Zone: "zone-b"},
 			{Node: testNode, Address: "203.0.113.11:31820", Zone: testZone},
 		}
 		meta.SetStatusCondition(&gw.Status.Conditions, metav1.Condition{
@@ -488,14 +488,14 @@ func TestEndpointChanged(t *testing.T) {
 		{"address", stateKeyAddress, started, source.Endpoint{Address: other, Zone: testZone}, "address"},
 		{"address gone", stateKeyAddress, started, source.Endpoint{Zone: testZone}, "address"},
 		{"address came", stateKeyAddress, source.Endpoint{Zone: testZone}, started, "address"},
-		{"zone", stateKeyAddress, started, source.Endpoint{Address: testAddress, Zone: "nbg1"}, "zone"},
+		{"zone", stateKeyAddress, started, source.Endpoint{Address: testAddress, Zone: "zone-b"}, "zone"},
 		{"duplicateAddress", stateKeyAddress, started,
 			source.Endpoint{Address: testAddress, Zone: testZone, DuplicateAddress: true}, "duplicateAddress"},
 		// Keyed by node, the address names no state store: a load
 		// balancer's new or first IP drains no pod (R45).
 		{"address, keyed by node", stateKeyNode, started, source.Endpoint{Address: other, Zone: testZone}, ""},
 		{"address came, keyed by node", stateKeyNode, source.Endpoint{Zone: testZone}, started, ""},
-		{"zone, keyed by node", stateKeyNode, started, source.Endpoint{Address: other, Zone: "nbg1"}, "zone"},
+		{"zone, keyed by node", stateKeyNode, started, source.Endpoint{Address: other, Zone: "zone-b"}, "zone"},
 		{"duplicateAddress, keyed by node", stateKeyNode, started,
 			source.Endpoint{Address: testAddress, Zone: testZone, DuplicateAddress: true}, "duplicateAddress"},
 	} {
@@ -532,7 +532,7 @@ func TestEndpointChangeEndsTheRun(t *testing.T) {
 	ended := func() bool { return runCtx.Err() != nil }
 
 	otherMoved := other
-	otherMoved.Zone = "nbg1"
+	otherMoved.Zone = "zone-b"
 	mineReady := mine
 	mineReady.Ready = true
 	for _, step := range []struct {
@@ -549,7 +549,7 @@ func TestEndpointChangeEndsTheRun(t *testing.T) {
 	}
 
 	mineMoved := mineReady
-	mineMoved.Zone = "nbg1"
+	mineMoved.Zone = "zone-b"
 	f.setEndpoints(t, mineMoved, otherMoved)
 	require.Eventually(t, ended, 2*time.Second, 10*time.Millisecond, "a change of this node's zone ends the run")
 	assert.Contains(t, logs.String(), `"field":"zone"`)
@@ -582,7 +582,7 @@ func TestAddressChangeKeyedByNodeKeepsTheRun(t *testing.T) {
 	awaitValue(t, seen, "the source sees the new address")
 	require.Never(t, ended, time.Second, 20*time.Millisecond, "an address change keyed by node")
 
-	moved.Zone = "nbg1"
+	moved.Zone = "zone-b"
 	f.setEndpoints(t, moved)
 	require.Eventually(t, ended, 2*time.Second, 10*time.Millisecond, "a zone change still ends the run")
 }

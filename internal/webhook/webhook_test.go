@@ -338,7 +338,7 @@ func TestSiteWebhook(t *testing.T) {
 
 // Removing the last finalizer of a site that is being deleted is an update.
 // A site stored from before, which the current rules refuse, must still be
-// able to finish its deletion, as ArgoCD's foreground deletion needs. Here
+// able to finish its deletion, as a foreground deletion needs. Here
 // the site was created before its gateway, whose subnet does not hold its
 // peer.
 func TestDeletingSiteIsNotChecked(t *testing.T) {

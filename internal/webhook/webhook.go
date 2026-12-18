@@ -179,7 +179,7 @@ func ownedBySite(svc *corev1.Service, site *v1alpha1.DialinSite) bool {
 // skipDeleting tells whether an update needs no check: the object is being deleted
 // and its spec is unchanged, as when a finalizer comes off. A deleting object
 // stored from before, which the current rules refuse, must still finish its
-// deletion, as a foreground deletion such as ArgoCD's waits for it. A spec
+// deletion, as a foreground deletion waits for it. A spec
 // change of a deleting object is checked: a site held by a finalizer must not
 // take another site's peer key. The specs compare semantically, as the API
 // server does for the match condition's `!=`.

@@ -242,7 +242,7 @@ func TestRoleBinding(t *testing.T) {
 func TestWireGuardService(t *testing.T) {
 	gw := gateway()
 	gw.Spec.Service.Type = new(corev1.ServiceTypeLoadBalancer)
-	gw.Spec.Service.Annotations = map[string]string{"service.beta.kubernetes.io/aws-load-balancer-type": "nlb"}
+	gw.Spec.Service.Annotations = map[string]string{"lb.example.com/type": "external"}
 
 	svc := render.WireGuardService(gw)
 

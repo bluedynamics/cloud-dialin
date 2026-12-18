@@ -193,22 +193,22 @@ func TestSourceEndpoint(t *testing.T) {
 
 	updateStatus(t, stored, func(g *v1alpha1.DialinGateway) {
 		g.Status.Endpoints = []v1alpha1.GatewayEndpoint{
-			{Node: "worker-0", Address: "203.0.113.10:31820", Zone: "nbg1"},
-			{Node: testNode, Address: "203.0.113.11:31820", Zone: "fsn1", DuplicateAddress: true},
+			{Node: "worker-0", Address: "203.0.113.10:31820", Zone: "zone-b"},
+			{Node: testNode, Address: "203.0.113.11:31820", Zone: "zone-a", DuplicateAddress: true},
 		}
 	})
-	want := source.Endpoint{Address: netip.MustParseAddr("203.0.113.11"), Zone: "fsn1", DuplicateAddress: true}
+	want := source.Endpoint{Address: netip.MustParseAddr("203.0.113.11"), Zone: "zone-a", DuplicateAddress: true}
 	awaitChange(t, changes, func() bool {
 		ep, ok := src.Endpoint()
 		return ok && ep == want
 	}, "this node's entry")
 
 	updateStatus(t, stored, func(g *v1alpha1.DialinGateway) {
-		g.Status.Endpoints = []v1alpha1.GatewayEndpoint{{Node: testNode, Zone: "fsn1"}}
+		g.Status.Endpoints = []v1alpha1.GatewayEndpoint{{Node: testNode, Zone: "zone-a"}}
 	})
 	awaitChange(t, changes, func() bool {
 		ep, ok := src.Endpoint()
-		return ok && !ep.Address.IsValid() && ep.Zone == "fsn1"
+		return ok && !ep.Address.IsValid() && ep.Zone == "zone-a"
 	}, "an entry without address")
 }
 
