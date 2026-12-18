@@ -2,7 +2,7 @@
 
 ## Pre-gate
 
-The pre-gate runs the throwaway spike gateway (`docs/superpowers/spikes/2026-12-09-failover/gw`) in kind.
+The pre-gate runs the throwaway spike gateway (`docs/design/spikes/2026-12-09-failover/gw`) in kind.
 It answers one question: does a freshly started gateway pod on the same node receive the remote's WireGuard datagrams after the previous pod died, and does traffic flow again when the gateway listens first and sets the endpoint afterwards?
 
 Setup in both variants:

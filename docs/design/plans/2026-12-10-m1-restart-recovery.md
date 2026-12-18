@@ -174,12 +174,12 @@ git add e2e Makefile && git commit -m "test: add kind harness with kindnet and C
 **Files:**
 - Create: `e2e/pregate/Dockerfile`, `e2e/pregate/run.sh`
 - Modify: `Makefile` (target `pregate`: build the image, then `e2e/pregate/run.sh $(KIND_CLUSTER)`)
-- Create: `docs/superpowers/milestones/2026-12-m1-restart-recovery.md` (pre-gate section)
+- Create: `docs/design/milestones/2026-12-m1-restart-recovery.md` (pre-gate section)
 
 **Interfaces:**
 - Consumes:
   - Task 2's clusters and remote image (with `LISTEN_PORT=51821`).
-  - The spike gateway at `docs/superpowers/spikes/2026-12-09-failover/gw`. `e2e/pregate/Dockerfile` builds it with the repo root as context, into `cloud-dialin-pregate:dev` (distroless static nonroot). Its modes and output lines are in the spike's `gw/main.go`. `standby-wait` exits 0 after printing `OK: traffic flows …`, and 1 after `FAIL: …`.
+  - The spike gateway at `docs/design/spikes/2026-12-09-failover/gw`. `e2e/pregate/Dockerfile` builds it with the repo root as context, into `cloud-dialin-pregate:dev` (distroless static nonroot). Its modes and output lines are in the spike's `gw/main.go`. `standby-wait` exits 0 after printing `OK: traffic flows …`, and 1 after `FAIL: …`.
 
 `run.sh <cluster>` in namespace `dialin-pregate`:
 1. Generate the gateway and remote keys with the remote image (`wg genkey`, `wg pubkey`), and store the gateway key as Secret `gw-key`.
@@ -211,7 +211,7 @@ Write both runs into the pre-gate section of the milestone file: the log lines, 
 - [ ] **Step 4: Commit**
 
 ```bash
-git add e2e/pregate Makefile docs/superpowers/milestones && git commit -m "test: pre-gate restart recovery with the spike gateway in kind"
+git add e2e/pregate Makefile docs/design/milestones && git commit -m "test: pre-gate restart recovery with the spike gateway in kind"
 ```
 
 ### Task 4: Keys and the WireGuard configuration protocol
@@ -820,8 +820,8 @@ git add e2e/restart Makefile && git commit -m "test: measure gateway restart rec
 ### Task 12: Cilium run, results, gate
 
 **Files:**
-- Modify: `docs/superpowers/milestones/2026-12-m1-restart-recovery.md` (final section)
-- Modify: `docs/superpowers/specs/2026-12-09-cloud-dialin-design.md` ("Risks to verify early", items 1 and 2)
+- Modify: `docs/design/milestones/2026-12-m1-restart-recovery.md` (final section)
+- Modify: `docs/design/specs/2026-12-09-cloud-dialin-design.md` ("Risks to verify early", items 1 and 2)
 
 - [ ] **Step 1: Run against Cilium**
 
@@ -842,7 +842,7 @@ Update spec risks 1 and 2 with the outcome and a link to the file.
 - [ ] **Step 3: Commit**
 
 ```bash
-git add docs/superpowers && git commit -m "docs: record milestone 1 restart recovery results"
+git add docs/design && git commit -m "docs: record milestone 1 restart recovery results"
 ```
 
 - [ ] **Step 4: Gate**

@@ -298,7 +298,7 @@ None changes what the gateway does for a caller or a remote unless it says so.
 61. **Lint does not forbid the upstream `tun/netstack`** (2026-12-17).
     The rule that nothing imports `golang.zx2c4.com/wireguard/tun/netstack` lives only in the plans; `make lint` does not check it.
     `internal/netstack` is the copy whose `Close` is safe against a `WriteNotify` send that blocks, and every import must go there.
-    Add a depguard rule to `.golangci.yml` that denies the upstream package in all files, tests included; the failover spike under `docs/superpowers/spikes/` is a module of its own and is not linted.
+    Add a depguard rule to `.golangci.yml` that denies the upstream package in all files, tests included; the failover spike under `docs/design/spikes/` is a module of its own and is not linted.
     Upstream state on 2026-12-17: the bug is still open on master; wireguard-go PR #134 fixes it. When a fix lands upstream, check whether `internal/netstack` can go back to the upstream package.
 
 ## Documents

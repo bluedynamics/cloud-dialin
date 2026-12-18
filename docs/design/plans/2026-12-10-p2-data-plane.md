@@ -161,7 +161,7 @@ Spec items of the data plane that wait, with the reason:
 - **kind:** only one cluster exists at a time (this host has `fs.inotify.max_user_instances=256`).
 - **Cilium variant:** the production datapath that `e2e/setup/install-cilium.sh` sets and checks: kube-proxy replacement, native routing, BPF host routing, BPF masquerading, WireGuard node encryption. A run whose check did not pass does not count.
 - **e2e bounds:** milestone 1's bounds (first datagram within 16 s, recovery within 18 s) and its control case are never loosened.
-- **Docs:** nothing under `docs/sources/` changes; that is plan 4. The spec changes only in Task 17. Records go to `docs/superpowers/`. Diagrams are Mermaid.
+- **Docs:** nothing under `docs/sources/` changes; that is plan 4. The spec changes only in Task 17. Records go to `docs/design/`. Diagrams are Mermaid.
 - **Language and commits:**
   - code, comments and logs in English;
   - structural and behavioural changes go into separate commits, structural first;
@@ -1784,8 +1784,8 @@ git add e2e Makefile && git commit -m "test: add data-plane e2e tests in kind"
 ### Task 17: Cilium run, results, spec, gate
 
 **Files:**
-- Create: `docs/superpowers/milestones/2026-12-m2-data-plane.md`, `docs/superpowers/plans/p2-carryover-for-plan-3.md`
-- Modify: `docs/superpowers/specs/2026-12-09-cloud-dialin-design.md`
+- Create: `docs/design/milestones/2026-12-m2-data-plane.md`, `docs/design/plans/p2-carryover-for-plan-3.md`
+- Modify: `docs/design/specs/2026-12-09-cloud-dialin-design.md`
 
 - [ ] **Step 1: Run the suite with Cilium's production datapath**
 
@@ -1832,7 +1832,7 @@ Only where this plan decided something the spec left open or says differently:
 - [ ] **Step 6: Commit, clean up, report**
 
 ```bash
-git add docs/superpowers && git commit -m "docs: record the data-plane results and update the spec"
+git add docs/design && git commit -m "docs: record the data-plane results and update the spec"
 make e2e-cluster-delete CNI=cilium
 ```
 

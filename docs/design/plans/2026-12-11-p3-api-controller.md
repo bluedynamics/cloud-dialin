@@ -160,7 +160,7 @@ Every item of [p2-carryover-for-plan-3.md](p2-carryover-for-plan-3.md) has a tas
 - **kind:** only one cluster exists at a time (this host has `fs.inotify.max_user_instances=256`).
 - **Cilium variant:** the production datapath that `e2e/setup/install-cilium.sh` sets and checks. A run whose check did not pass does not count.
 - **e2e bounds:** milestone 1's bounds (first datagram within 16 s, recovery within 18 s) and its control case are never loosened.
-- **Docs:** nothing under `docs/sources/` changes; that is plan 4. The spec changes only in Task 20. Records go to `docs/superpowers/`. Diagrams are Mermaid.
+- **Docs:** nothing under `docs/sources/` changes; that is plan 4. The spec changes only in Task 20. Records go to `docs/design/`. Diagrams are Mermaid.
 - **Language and commits:**
   - code, comments and logs in English;
   - structural and behavioural changes go into separate commits, structural first;
@@ -1534,8 +1534,8 @@ git add e2e Makefile && git commit -m "test: prove live site changes, allowed ca
 ### Task 20: Cilium run, results, spec, gate
 
 **Files:**
-- Create: `docs/superpowers/milestones/2026-12-m3-api-controller.md`, `docs/superpowers/plans/p3-carryover-for-plan-4.md`
-- Modify: `docs/superpowers/specs/2026-12-09-cloud-dialin-design.md`
+- Create: `docs/design/milestones/2026-12-m3-api-controller.md`, `docs/design/plans/p3-carryover-for-plan-4.md`
+- Modify: `docs/design/specs/2026-12-09-cloud-dialin-design.md`
 
 - [ ] **Step 1: Run the e2e tests on Cilium**
 
@@ -1570,7 +1570,7 @@ The carry-over for plan 4 holds every deferred finding, each with its file and s
 - [ ] **Step 5: Commit**
 
 ```bash
-git add docs/superpowers && git commit -m "docs: record plan 3's results and carry its open items into plan 4"
+git add docs/design && git commit -m "docs: record plan 3's results and carry its open items into plan 4"
 ```
 
 Gate: Steps 1 and 2 passed on the committed code, and Task 18's kindnet run passed on the same code after Task 19. If a test fails, stop and report; do not loosen a bound.

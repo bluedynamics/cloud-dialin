@@ -241,7 +241,7 @@ None changes what the gateway does for a caller or a remote unless it says so.
 ### Documents
 
 38. **Long lines in the spec** (re-review).
-    `docs/superpowers/specs/2026-12-09-cloud-dialin-design.md`: the line of "Holding a peer" (about 143 characters) is wrapped now, with no change of words.
+    `docs/design/specs/2026-12-09-cloud-dialin-design.md`: the line of "Holding a peer" (about 143 characters) is wrapped now, with no change of words.
     Other lines of more than 100 characters remain (for example lines 187, 223 and 791 to 808); wrap them if they are prose and not tables or code.
 39. **The pod's UDP receive buffer, for the Sphinx documentation** (results of plan 2; the project owner decided that it must go into the user documentation). *For plan 4.*
     wireguard-go asks for a 7 MiB `SO_RCVBUF`, which the kernel caps at the node's `net.core.rmem_max` (kernel default 212,992 bytes), because the pod has no `CAP_NET_ADMIN` for `SO_RCVBUFFORCE`; a pod cannot raise its socket buffer above that value.

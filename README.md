@@ -78,7 +78,7 @@ Pods in the namespace `connectors` then call the site at `http://acme`.
 ## Documentation
 
 - [How the gateway data plane works](docs/sources/explanation/gateway-data-plane.md)
-- [Design](docs/superpowers/specs/2026-12-09-cloud-dialin-design.md): the
+- [Design](docs/design/specs/2026-12-09-cloud-dialin-design.md): the
   full design, including the API, zones, capacity, monitoring and security.
 
 ## Development
