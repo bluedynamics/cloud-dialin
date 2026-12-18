@@ -182,9 +182,9 @@ func isGatewayState(cm client.Object) bool {
 //     without one is not accepted (PortRangeExhausted).
 //  5. It creates or updates each accepted site's Service and records the
 //     Service's name and the gateway ports in the site's status.
-//  6. It deletes each Service a site controls but no longer names, as after
-//     a change of spec.service.name, and clears a status.serviceName that
-//     named it.
+//  6. It deletes each Service a site controls but neither its spec nor its
+//     status names, as after a change of spec.service.name once the new
+//     Service exists and status.serviceName says so (C48).
 //  7. It applies the gateway's callers' NetworkPolicy for the accepted
 //     sites, or deletes it when spec.networkPolicy.enabled is false.
 //  8. It computes each accepted site's status from the gateway pods'
@@ -564,7 +564,9 @@ func (r *SitesReconciler) serve(ctx context.Context, sites []*v1alpha1.DialinSit
 
 // deleteUnnamedServices does step 6. It deletes only a Service whose
 // controller is one of the sites, so a Service of an old name that someone
-// else created stays.
+// else created stays. A Service that the site's status names stays too: a
+// renamed site keeps serving through it until step 5 has applied the new
+// Service, and a rename that is rejected or fails leaves the site served.
 func (r *SitesReconciler) deleteUnnamedServices(ctx context.Context, namespace string, sites []*v1alpha1.DialinSite) error {
 	var list corev1.ServiceList
 	if err := r.Client.List(ctx, &list, client.InNamespace(namespace)); err != nil {
@@ -582,7 +584,7 @@ func (r *SitesReconciler) deleteUnnamedServices(ctx context.Context, namespace s
 			continue
 		}
 		site, ok := byUID[ref.UID]
-		if !ok || svc.Name == validate.ServiceName(site) {
+		if !ok || svc.Name == validate.ServiceName(site) || svc.Name == site.Status.ServiceName {
 			continue
 		}
 		// The precondition spares a Service of the same name created since.
@@ -592,10 +594,6 @@ func (r *SitesReconciler) deleteUnnamedServices(ctx context.Context, namespace s
 			continue
 		}
 		logf.FromContext(ctx).Info("deleted a Service the site no longer names", "site", site.Name, "service", svc.Name)
-		// A site that is not accepted still names its old Service here.
-		if site.Status.ServiceName == svc.Name {
-			site.Status.ServiceName = ""
-		}
 	}
 	return errors.Join(errs...)
 }

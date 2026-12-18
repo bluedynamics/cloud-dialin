@@ -384,9 +384,10 @@ func TestServiceNameGoesWithTheService(t *testing.T) {
 	eventually(t, func(c *assert.CollectT) {
 		site := siteOf(c, ns, "a")
 		acceptance(c, site, metav1.ConditionFalse, v1alpha1.ReasonServiceNameConflict)
-		absent(c, ns, "a", &corev1.Service{})
-		assert.Empty(c, site.Status.ServiceName)
+		assert.Equal(c, "a", site.Status.ServiceName, "the status keeps the Service the site served through")
 	})
+	// A rejected rename leaves a's Service in place (C48).
+	get(t, ns, "a", &corev1.Service{})
 }
 
 // eventsAbout returns the Events about the DialinSite or DialinGateway name

@@ -46,6 +46,7 @@ import (
 	"github.com/bluedynamics/cloud-dialin/internal/controller"
 	"github.com/bluedynamics/cloud-dialin/internal/epslices"
 	"github.com/bluedynamics/cloud-dialin/internal/sites"
+	"github.com/bluedynamics/cloud-dialin/internal/source"
 )
 
 // setupSites creates a namespace for one test and runs a SitesReconciler for
@@ -722,4 +723,115 @@ func TestSiteStatusConflictIsRetried(t *testing.T) {
 		assert.Equal(c, int64(2), site.Generation)
 	})
 	assert.True(t, refused.Load(), "a write was refused")
+}
+
+// storedConfig translates the stored sites of gateway main in ns, as a pod does.
+func storedConfig(t *testing.T, ns string) []sites.Site {
+	t.Helper()
+	var gw v1alpha1.DialinGateway
+	get(t, ns, "main", &gw)
+	var list v1alpha1.DialinSiteList
+	require.NoError(t, env.Client.List(t.Context(), &list, client.InNamespace(ns)))
+	cfg, _ := source.Translate(&gw, list.Items)
+	return cfg.Sites
+}
+
+func TestFailedServiceApplyKeepsTheOldService(t *testing.T) {
+	ns := newNamespace(t)
+	var failing atomic.Bool
+	failing.Store(true)
+	startManager(t, ns, func(mgr ctrl.Manager) error {
+		direct, err := client.NewWithWatch(mgr.GetConfig(), client.Options{Scheme: mgr.GetScheme()})
+		if err != nil {
+			return err
+		}
+		c := interceptor.NewClient(direct, interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				if _, ok := obj.(*corev1.Service); ok && obj.GetName() == "acme-new" && failing.Load() {
+					return errors.New("the API refuses the new Service")
+				}
+				return c.Create(ctx, obj, opts...)
+			},
+		})
+		return (&controller.SitesReconciler{Client: c, Scheme: mgr.GetScheme()}).SetupWithManager(mgr)
+	})
+	create(t, newGateway(ns, 0))
+	create(t, newSite(ns, "acme", 5))
+	waitAccepted(t, ns, "acme", map[string]int32{"http": 20000, "alt": 20001})
+	var old corev1.Service
+	get(t, ns, "acme", &old)
+
+	updateSite(t, ns, "acme", func(s *v1alpha1.DialinSite) { s.Spec.Service.Name = "acme-new" })
+	require.Never(t, func() bool {
+		var svc corev1.Service
+		if err := env.Client.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: "acme"}, &svc); err != nil || svc.UID != old.UID {
+			return true
+		}
+		site := siteOf(t, ns, "acme")
+		cond := meta.FindStatusCondition(site.Status.Conditions, v1alpha1.ConditionAccepted)
+		if site.Status.ServiceName != "acme" || cond == nil || cond.Status != metav1.ConditionTrue {
+			return true
+		}
+		cfg := storedConfig(t, ns)
+		return len(cfg) != 1 || cfg[0].ServiceName != "acme" || len(cfg[0].Peers) != 1 || len(cfg[0].Ports) != 2
+	}, 3*time.Second, 100*time.Millisecond)
+
+	failing.Store(false)
+	eventuallyWithin(t, 5*time.Second, func(c *assert.CollectT) {
+		site := siteOf(c, ns, "acme")
+		assert.Equal(c, "acme-new", site.Status.ServiceName)
+		var svc corev1.Service
+		if get(c, ns, "acme-new", &svc) {
+			siteOwns(c, site, &svc)
+		}
+		absent(c, ns, "acme", &corev1.Service{})
+	})
+}
+
+func TestRejectedRenameKeepsTheOldService(t *testing.T) {
+	ns := setupSites(t)
+	create(t, newGateway(ns, 0))
+	create(t, newSite(ns, "acme", 5))
+	waitAccepted(t, ns, "acme", map[string]int32{"http": 20000, "alt": 20001})
+	other := newSite(ns, "other", 6)
+	other.Spec.Service.Name = "shared"
+	create(t, other)
+	waitAcceptedAs(t, ns, "other", "shared")
+	// The older acme takes other's address, so other loses acceptance and keeps
+	// its Service; the name shared then belongs to a Service of a site that
+	// is not accepted.
+	updateSite(t, ns, "acme", func(s *v1alpha1.DialinSite) { s.Spec.Peers[0].Address = "10.33.0.6" })
+	eventually(t, func(c *assert.CollectT) {
+		acceptance(c, siteOf(c, ns, "other"), metav1.ConditionFalse, v1alpha1.ReasonConflict)
+	})
+	var old corev1.Service
+	get(t, ns, "acme", &old)
+
+	updateSite(t, ns, "acme", func(s *v1alpha1.DialinSite) { s.Spec.Service.Name = "shared" })
+	eventually(t, func(c *assert.CollectT) {
+		acceptance(c, siteOf(c, ns, "acme"), metav1.ConditionFalse, v1alpha1.ReasonServiceNameConflict)
+	})
+	require.Never(t, func() bool {
+		var svc corev1.Service
+		err := env.Client.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: "acme"}, &svc)
+		return err != nil || svc.UID != old.UID || siteOf(t, ns, "acme").Status.ServiceName != "acme"
+	}, 2*time.Second, 100*time.Millisecond)
+
+	updateSite(t, ns, "acme", func(s *v1alpha1.DialinSite) { s.Spec.Service.Name = "" })
+	waitAccepted(t, ns, "acme", map[string]int32{"http": 20000, "alt": 20001})
+	var again corev1.Service
+	get(t, ns, "acme", &again)
+	assert.Equal(t, old.UID, again.UID, "the Service was never recreated")
+	assert.Equal(t, "acme", siteOf(t, ns, "acme").Status.ServiceName)
+}
+
+// waitAcceptedAs waits until site name in ns is accepted and serves through
+// Service service.
+func waitAcceptedAs(t *testing.T, ns, name, service string) {
+	t.Helper()
+	eventually(t, func(c *assert.CollectT) {
+		site := siteOf(c, ns, name)
+		acceptance(c, site, metav1.ConditionTrue, v1alpha1.ReasonAccepted)
+		assert.Equal(c, service, site.Status.ServiceName)
+	})
 }
