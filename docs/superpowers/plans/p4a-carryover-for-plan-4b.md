@@ -62,13 +62,15 @@ Each item names its source.
     `values.schema.json` refuses unknown keys, except `global`.
     Two controller replicas run by default, spread over nodes (`kubernetes.io/hostname`, `maxSkew: 1`, `DoNotSchedule`, `nodeTaintsPolicy: Honor`), so a cordoned node holds no replica back and a one-node cluster still runs both; `spreadOverZones: true` adds a preference for `topology.kubernetes.io/zone` (`ScheduleAnyway`) for clusters that have zones.
     A PodDisruptionBudget of `minAvailable: 1` is rendered with more than one replica.
-    Helm installs the CRDs in `crds/` at the first install only and never upgrades them, so an upgrade applies them first: `kubectl apply --server-side -f charts/cloud-dialin/crds/`, then `helm upgrade` (K14).
+    Helm installs the CRDs in `crds/` at the first install only and never upgrades them, so an upgrade applies them first: `kubectl apply --server-side --force-conflicts -f charts/cloud-dialin/crds/` (Helm created the CRDs with its own field manager, so changed fields conflict without the flag), then `helm upgrade` (K14).
     The chart needs Kubernetes 1.31 or later.
 11. **Monitoring** (C54, R81).
     The `PodMonitor` scrapes the gateway pods' port `metrics` in every namespace; `labels` set what the cluster's Prometheus selects monitors by.
     The `ServiceMonitor` scrapes the controller's `dialin_site_*` series over HTTPS with the scraping ServiceAccount's token; it needs `metrics.enabled`, and the ServiceAccount must be listed in `metrics.readerSubjects`, which binds it to the metrics-reader ClusterRole, or the scrape gets 403.
     It sets `honorLabels: true`, so the controller's series keep the gateway's `namespace` label.
     The recording rules average `dialin_site_ready` over 5 minutes first and then over 1, 7 and 30 days, so scrape gaps count as unknown, not as down.
+    The records and the alerts aggregate by the metrics' identity labels with `max` (R87), so a controller rollout leaves one series per site.
+    `DialinSiteNotZoneRedundant` fires for every site on a cluster with one zone: disable it there.
     The four example alerts each have `enabled`, `for` and `severity`; "site down" is one alert per (site, reason) series, so a change of the reason starts its `for` again.
     The two dashboards are one ConfigMap each with the Grafana sidecar label `grafana_dashboard: "1"`; Helm merges the labels with that default, so a sidecar that selects another label needs `grafana_dashboard: null`.
     The site dashboard shows each peer's server (node), not its zone: no metric carries a peer's zone; the site's zone count comes from `dialin_site_zones`.
@@ -264,8 +266,6 @@ None changes what the gateway does for a caller or a remote unless it says so.
 
 32. **The RBAC chart test guards a snapshot** (Task 13): it hard-codes 13 rules and samples two, so it does not test the `.Files.Get` link; a real guard would compare `helm template`'s rules and webhooks with `config/` (a Go test or a Makefile step).
     `charts/cloud-dialin/tests/rbac_test.yaml`.
-33. **"Peers connected" shows no row instead of 0** (Task 14) for a site without a connected peer: `sum(dialin_peer_held_pods >= 1)` has no `or vector(0)`, which the site dashboard has.
-    `charts/cloud-dialin/dashboards/overview.json`, the Sites table.
 34. **`make manifests` copies the two CRDs by name** (Task 13): a new CRD is not copied and not caught, a renamed one leaves a stale copy; copy `config/crd/bases/*.yaml` after clearing `crds/`.
     `Makefile`, target `manifests`.
 35. **Chart test gaps** (Task 13): `sideEffects` is asserted only on `webhooks[0]`, `timeoutSeconds` only on `webhooks[1]`; the metrics-auth binding's subject and the leader-election RoleBinding's namespace are not asserted; the two Services have no test.
@@ -300,8 +300,6 @@ None changes what the gateway does for a caller or a remote unless it says so.
 
 47. **`dump.sh`'s remote section mostly finds nothing on CI** (Task 17): the harness removes the remotes in `t.Cleanup` before the dump step; the in-test `dumpDiagnostics` already captures them; a comment, or accept.
     `e2e/setup/dump.sh`.
-48. **CI dropped `make lint-config`** (Task 17), which the old lint workflow ran.
-    `.github/workflows/ci.yml`, job `lint`.
 49. **No concurrency group in the e2e workflow** (Task 17): two labels start two runs, and a stale run keeps running.
     `.github/workflows/e2e.yml`.
 50. **Runner prerequisites** `jq`, `docker` and `kubectl` come from the runner image, preinstalled on `ubuntu-24.04` (Task 17).
@@ -322,4 +320,27 @@ Listed for completeness; nothing is left of them.
 - Task 11, no test pinned `parseConfig`'s error classes: `TestParseConfigErrorClasses` in `cmd/gateway/main_test.go` (Task 12).
 - Task 13, `values.schema.json` without a `global` property broke the chart as a subchart: `"global": {"type": "object"}` (Task 14).
 - Task 17, `install-cilium.sh` called `helm` from the PATH instead of the Makefile's pinned Helm: the script runs `HELM`, which `make e2e-cluster` sets to `bin/helm` (e4d11bd, Task 19).
+- Task 14, the overview's "Peers connected" showed no row instead of 0 for a site whose peers are all unheld: the query sums `dialin_peer_held_pods >= bool 1` per site (the commit "fix: aggregate the availability records and alerts by site").
+- Task 17, CI dropped `make lint-config`: the `lint` job runs it again (the commit "ci: pin Go in the chart release job and verify the lint config").
 - Task 19, deferred finding 53: `TestContainerRestartInPlace` killed worker-1's container right after the setup's ProbeOK, so a kill before the pod's next 5 s save of its address state (C14) left the new start nothing to take over, and the first Cilium run of the [results](../milestones/2026-12-m4a-ship.md#the-failed-kill-test-on-cilium) failed the 60 s bound: the test waits with `waitHandshakeYoungerThan` and `waitAddressStateListsPeer` before the kill, as `TestRestartRecovery` does (605c326, Task 19's fix round), and the slice tests passed on both CNIs after it.
+
+## Findings of the final whole-branch review
+
+54. **The README's status line ("not available yet") must change before the first tag.**
+    `README.md`.
+55. **A release tag that is not semver passes the image push and fails at `helm package`.**
+    Validate the tag in the first job of the release workflow, or document it.
+    `.github/workflows/release.yml`.
+56. **A cert-manager capability check could fail fast.**
+    `.Capabilities.APIVersions.Has "cert-manager.io/v1"` in the chart's templates gives a clear error at install time.
+57. **The chart's default install has never run in a cluster**: two replicas, the PodDisruptionBudget, and leader election between two pods.
+    Plan 4b runs a smoke install with the defaults.
+58. **The controller's 128Mi memory limit is unmeasured** while Services and Nodes are cached cluster-wide.
+    `charts/cloud-dialin/values.yaml`.
+59. **The ClusterRole's cluster-wide Secret update** (for adopting a restored key Secret) deserves a sentence in the Security documentation, or a later narrowing.
+    `config/rbac/`, `charts/cloud-dialin/files/`.
+60. **The ServiceMonitor's `bearerTokenFile` is deprecated** in the Prometheus Operator; use an authorization secret reference.
+    `charts/cloud-dialin/templates/servicemonitor.yaml`.
+61. **No alert covers the controller itself being down**: an `absent()` rule on the controller's own series.
+    `charts/cloud-dialin/templates/prometheusrule.yaml`.
+62. **Documentation notes**: one install of the chart per cluster; a removed node's draining gateway pod is refused its Lease renewal (403) once the node has left the gateway's status, which is harmless because its Lease expires and the node is gone.

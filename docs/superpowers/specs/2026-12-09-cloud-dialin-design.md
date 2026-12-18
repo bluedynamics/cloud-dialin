@@ -1035,6 +1035,10 @@ ready over 1, 7 and 30 days from `dialin_site_ready`, for reports and
 service level objectives. They average `dialin_site_ready` over 5 minutes
 first and then over the longer windows, which keeps a 30-day rule cheap;
 scrape gaps count as unknown, not as down.
+The records and the alerts aggregate by the site's labels (the node's for
+a gateway server, the peer's for a duplicate identity) with `max`, so a
+controller rollout or leader change leaves one series per site and does
+not restart an alert's `for`.
 
 **Shipped with the Helm chart**, each part off by default and switched on in
 the chart's `monitoring` values, because the Prometheus Operator's CRDs and
@@ -1158,7 +1162,7 @@ The same three layers as cloud-vinyl, each used for what only it can prove.
 
 **Helm chart** `charts/cloud-dialin`: the CRDs in `crds/`, which Helm
 installs at the first install only, so an upgrade applies them with
-`kubectl apply --server-side` first; the controller Deployment, its webhook
+`kubectl apply --server-side --force-conflicts` first; the controller Deployment, its webhook
 and metrics Services, RBAC, and the optional PodMonitor, ServiceMonitor,
 PrometheusRule and Grafana dashboards. The ClusterRole's rules and the
 webhook configuration come from controller-gen's files, which `make
