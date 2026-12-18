@@ -209,6 +209,19 @@ docker-build: ## Build docker image with the manager.
 docker-build-gateway: ## Build the gateway image.
 	$(CONTAINER_TOOL) build -f Dockerfile.gateway -t ${GATEWAY_IMG} .
 
+# Builds each platform separately and loads it under check-<arch>; nothing is
+# pushed. Every RUN executes in the builder stage on the build platform, so no
+# emulation is needed.
+PLATFORMS ?= linux/amd64,linux/arm64
+.PHONY: docker-buildx
+docker-buildx: ## Build both images for each of PLATFORMS and load them as check-<arch>.
+	@controller_img=$(IMG); gateway_img=$(GATEWAY_IMG); \
+	for platform in $$(echo $(PLATFORMS) | tr ',' ' '); do \
+		arch=$${platform#*/}; \
+		$(CONTAINER_TOOL) buildx build --platform $$platform --load -f Dockerfile.controller -t $${controller_img%:*}:check-$$arch . || exit 1; \
+		$(CONTAINER_TOOL) buildx build --platform $$platform --load -f Dockerfile.gateway -t $${gateway_img%:*}:check-$$arch . || exit 1; \
+	done
+
 ##@ Deployment
 
 ifndef ignore-not-found
@@ -253,6 +266,7 @@ CONTROLLER_GEN ?= $(LOCALBIN)/controller-gen
 ENVTEST ?= $(LOCALBIN)/setup-envtest
 GOLANGCI_LINT = $(LOCALBIN)/golangci-lint
 HELM ?= $(LOCALBIN)/helm
+GORELEASER ?= $(LOCALBIN)/goreleaser
 # := and a name of our own: an exported HELM_PLUGINS must never point the
 # helm-plugins recipe (which wipes this directory) outside bin/.
 HELM_PLUGINS_DIR := $(LOCALBIN)/helm-plugins
@@ -260,6 +274,7 @@ HELM_PLUGINS_DIR := $(LOCALBIN)/helm-plugins
 ## Tool Versions
 CONTROLLER_TOOLS_VERSION ?= v0.23.0
 HELM_VERSION ?= v4.3.3
+GORELEASER_VERSION ?= v2.20.6
 HELM_UNITTEST_VERSION ?= v1.3.0
 
 #ENVTEST_VERSION is the controller-runtime version to use for setup-envtest, derived from go.mod
@@ -277,6 +292,19 @@ GOLANGCI_LINT_VERSION ?= v2.16.0
 helm: $(HELM) ## Download helm locally if necessary.
 $(HELM): $(LOCALBIN)
 	$(call go-install-tool,$(HELM),helm.sh/helm/v4/cmd/helm,$(HELM_VERSION))
+
+.PHONY: goreleaser
+goreleaser: $(GORELEASER) ## Download goreleaser locally if necessary.
+$(GORELEASER): | $(LOCALBIN)
+	$(call go-install-tool,$(GORELEASER),github.com/goreleaser/goreleaser/v2,$(GORELEASER_VERSION))
+
+.PHONY: goreleaser-check
+goreleaser-check: goreleaser ## Validate .goreleaser.yaml.
+	$(GORELEASER) check
+
+.PHONY: release-snapshot
+release-snapshot: goreleaser ## Build the release binaries and archives into dist/ without publishing.
+	$(GORELEASER) release --snapshot --clean
 
 # helm-unittest is a Helm plugin: installing it into bin/ leaves the user's
 # own Helm plugins untouched.

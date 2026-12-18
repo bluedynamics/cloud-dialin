@@ -1,0 +1,62 @@
+version: 2
+project_name: cloud-dialin
+
+builds:
+  - id: controller
+    main: ./cmd/controller
+    binary: cloud-dialin-controller
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+
+  - id: gateway
+    main: ./cmd/gateway
+    binary: cloud-dialin-gateway
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+
+archives:
+  - formats: [tar.gz]
+    name_template: >-
+      {{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}
+    files:
+      - LICENSE
+      - README.md
+
+checksum:
+  name_template: checksums.txt
+
+release:
+  github:
+    owner: bluedynamics
+    name: cloud-dialin
+  # A SemVer pre-release tag such as v1.0.0-rc.1 becomes a GitHub
+  # pre-release instead of the latest release.
+  prerelease: auto
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      # The type is followed by an optional scope, so `chore(ci):` matches too.
+      - '^docs(\(.+\))?:'
+      - '^ci(\(.+\))?:'
+      - '^chore(\(.+\))?:'
+      - '^Merge '
