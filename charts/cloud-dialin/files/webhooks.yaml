@@ -1,0 +1,54 @@
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: validating-webhook-configuration
+webhooks:
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: webhook-service
+      namespace: system
+      path: /validate-dialin-bluedynamics-eu-v1alpha1-dialingateway
+  failurePolicy: Fail
+  matchConditions:
+  - expression: '!has(object.metadata.deletionTimestamp) || object.spec != oldObject.spec'
+    name: not-deleting
+  name: vdialingateway-v1alpha1.kb.io
+  rules:
+  - apiGroups:
+    - dialin.bluedynamics.eu
+    apiVersions:
+    - v1alpha1
+    operations:
+    - CREATE
+    - UPDATE
+    resources:
+    - dialingateways
+  sideEffects: None
+  timeoutSeconds: 10
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: webhook-service
+      namespace: system
+      path: /validate-dialin-bluedynamics-eu-v1alpha1-dialinsite
+  failurePolicy: Fail
+  matchConditions:
+  - expression: '!has(object.metadata.deletionTimestamp) || object.spec != oldObject.spec'
+    name: not-deleting
+  name: vdialinsite-v1alpha1.kb.io
+  rules:
+  - apiGroups:
+    - dialin.bluedynamics.eu
+    apiVersions:
+    - v1alpha1
+    operations:
+    - CREATE
+    - UPDATE
+    resources:
+    - dialinsites
+  sideEffects: None
+  timeoutSeconds: 10

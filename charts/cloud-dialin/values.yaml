@@ -1,0 +1,64 @@
+# cert-manager must be installed in the cluster: the chart requests the
+# webhook's serving certificate from it and cert-manager injects the CA into
+# the webhook configuration. The chart does not install cert-manager, because
+# a subchart would clash with clusters that already run it.
+
+# Two replicas, one active through leader election, so that a node loss does
+# not leave the gateways without a controller.
+replicaCount: 2
+
+image:
+  controller:
+    repository: ghcr.io/bluedynamics/cloud-dialin-controller
+    # Empty: the chart's appVersion.
+    tag: ""
+    pullPolicy: IfNotPresent
+  gateway:
+    # The image of the gateway pods the controller creates (--gateway-image).
+    repository: ghcr.io/bluedynamics/cloud-dialin-gateway
+    # Empty: the chart's appVersion.
+    tag: ""
+
+imagePullSecrets: []
+
+nameOverride: ""
+fullnameOverride: ""
+
+resources:
+  requests:
+    cpu: 10m
+    memory: 64Mi
+  limits:
+    cpu: 500m
+    memory: 128Mi
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+# Empty with replicaCount > 1: spread the replicas over nodes, so that one
+# node loss takes down at most one of them. Set: used as given.
+topologySpreadConstraints: []
+# true: also spread over topology.kubernetes.io/zone, as a preference only,
+# for clusters that have zones.
+spreadOverZones: false
+
+# Rendered only with replicaCount > 1.
+podDisruptionBudget:
+  minAvailable: 1
+
+priorityClassName: ""
+podAnnotations: {}
+podLabels: {}
+
+certManager:
+  # Empty: the chart creates a self-signed Issuer for the webhook certificate.
+  # Set {kind: ClusterIssuer, name: ...} to use an existing issuer instead.
+  issuerRef: {}
+
+metrics:
+  # HTTPS on port 8443, protected by TokenReview and SubjectAccessReview.
+  enabled: true
+  # Subjects bound to the metrics-reader ClusterRole, for example a
+  # Prometheus ServiceAccount: [{kind: ServiceAccount, name: ..., namespace: ...}].
+  readerSubjects: []

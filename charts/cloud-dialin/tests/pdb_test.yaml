@@ -1,0 +1,22 @@
+suite: PodDisruptionBudget
+templates:
+  - templates/pdb.yaml
+release:
+  name: cloud-dialin
+  namespace: cloud-dialin-system
+tests:
+  - it: keeps one replica available with two replicas
+    asserts:
+      - equal: {path: metadata.name, value: cloud-dialin-controller}
+      - equal: {path: spec.minAvailable, value: 1}
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            app.kubernetes.io/name: cloud-dialin
+            app.kubernetes.io/instance: cloud-dialin
+            app.kubernetes.io/component: controller
+  - it: renders none with one replica
+    set:
+      replicaCount: 1
+    asserts:
+      - hasDocuments: {count: 0}

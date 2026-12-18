@@ -1,0 +1,30 @@
+suite: cert-manager
+templates:
+  - templates/certificate.yaml
+release:
+  name: cloud-dialin
+  namespace: cloud-dialin-system
+tests:
+  - it: creates a self-signed Issuer by default
+    documentSelector: {path: kind, value: Issuer}
+    asserts:
+      - equal: {path: metadata.name, value: cloud-dialin-selfsigned}
+      - equal: {path: spec.selfSigned, value: {}}
+  - it: requests the webhook certificate for the Service names
+    documentSelector: {path: kind, value: Certificate}
+    asserts:
+      - equal: {path: metadata.name, value: cloud-dialin-webhook-cert}
+      - equal: {path: spec.secretName, value: cloud-dialin-webhook-cert}
+      - equal:
+          path: spec.dnsNames
+          value:
+            - cloud-dialin-webhook.cloud-dialin-system.svc
+            - cloud-dialin-webhook.cloud-dialin-system.svc.cluster.local
+      - equal: {path: spec.issuerRef, value: {kind: Issuer, name: cloud-dialin-selfsigned, group: cert-manager.io}}
+  - it: uses the given issuer and creates none
+    set:
+      certManager.issuerRef: {kind: ClusterIssuer, name: ca}
+    asserts:
+      - hasDocuments: {count: 1}
+      - equal: {path: kind, value: Certificate}
+      - equal: {path: spec.issuerRef, value: {kind: ClusterIssuer, name: ca, group: cert-manager.io}}

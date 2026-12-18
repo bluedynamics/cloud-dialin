@@ -1,0 +1,36 @@
+suite: validating webhook
+templates:
+  - templates/validatingwebhook.yaml
+release:
+  name: cloud-dialin
+  namespace: cloud-dialin-system
+tests:
+  - it: injects the CA from the webhook certificate
+    asserts:
+      - equal: {path: metadata.name, value: cloud-dialin}
+      - equal:
+          path: metadata.annotations["cert-manager.io/inject-ca-from"]
+          value: cloud-dialin-system/cloud-dialin-webhook-cert
+  - it: has the two webhooks with controller-gen's paths
+    asserts:
+      - lengthEqual: {path: webhooks, count: 2}
+      - equal: {path: 'webhooks[0].clientConfig.service', value: {name: cloud-dialin-webhook, namespace: cloud-dialin-system, path: /validate-dialin-bluedynamics-eu-v1alpha1-dialingateway}}
+      - equal: {path: 'webhooks[1].clientConfig.service', value: {name: cloud-dialin-webhook, namespace: cloud-dialin-system, path: /validate-dialin-bluedynamics-eu-v1alpha1-dialinsite}}
+  - it: skips deletions that leave the spec alone (carry-over item 56)
+    asserts:
+      - equal:
+          path: webhooks[0].matchConditions
+          value:
+            - name: not-deleting
+              expression: '!has(object.metadata.deletionTimestamp) || object.spec != oldObject.spec'
+      - equal:
+          path: webhooks[1].matchConditions
+          value:
+            - name: not-deleting
+              expression: '!has(object.metadata.deletionTimestamp) || object.spec != oldObject.spec'
+  - it: fails closed
+    asserts:
+      - equal: {path: 'webhooks[0].failurePolicy', value: Fail}
+      - equal: {path: 'webhooks[1].failurePolicy', value: Fail}
+      - equal: {path: 'webhooks[0].sideEffects', value: None}
+      - equal: {path: 'webhooks[1].timeoutSeconds', value: 10}

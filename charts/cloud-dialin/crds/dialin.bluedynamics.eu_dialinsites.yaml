@@ -1,0 +1,483 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: dialinsites.dialin.bluedynamics.eu
+spec:
+  group: dialin.bluedynamics.eu
+  names:
+    categories:
+    - dialin
+    kind: DialinSite
+    listKind: DialinSiteList
+    plural: dialinsites
+    shortNames:
+    - dsite
+    singular: dialinsite
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.gatewayRef.name
+      name: Gateway
+      type: string
+    - jsonPath: .status.readyPeers
+      name: Ready Peers
+      type: integer
+    - jsonPath: .status.zones
+      name: Zones
+      type: integer
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          DialinSite is a remote site that dials a DialinGateway. Its name is a
+          label value on its Service and its EndpointSlices, and names the site in
+          the gateway pods' configuration, so it must be a DNS-1123 label of at most
+          63 characters. When spec.service.name is empty, its name names the Service
+          and so must be a DNS-1035 label.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: spec defines the desired state of DialinSite
+            properties:
+              allowedFrom:
+                description: |-
+                  allowedFrom are the NetworkPolicy peers allowed to connect to the
+                  site's ports, 1 to 32 when present. Absent allows the pods in the
+                  gateway's namespace.
+                items:
+                  description: |-
+                    NetworkPolicyPeer describes a peer to allow traffic to/from. Only certain combinations of
+                    fields are allowed
+                  properties:
+                    ipBlock:
+                      description: |-
+                        ipBlock defines policy on a particular IPBlock. If this field is set then
+                        neither of the other fields can be.
+                      properties:
+                        cidr:
+                          description: |-
+                            cidr is a string representing the IPBlock
+                            Valid examples are "192.168.1.0/24" or "2001:db8::/64"
+                          type: string
+                        except:
+                          description: |-
+                            except is a slice of CIDRs that should not be included within an IPBlock
+                            Valid examples are "192.168.1.0/24" or "2001:db8::/64"
+                            Except values will be rejected if they are outside the cidr range
+                          items:
+                            type: string
+                          type: array
+                          x-kubernetes-list-type: atomic
+                      required:
+                      - cidr
+                      type: object
+                    namespaceSelector:
+                      description: |-
+                        namespaceSelector selects namespaces using cluster-scoped labels. This field follows
+                        standard label selector semantics; if present but empty, it selects all namespaces.
+
+                        If podSelector is also set, then the NetworkPolicyPeer as a whole selects
+                        the pods matching podSelector in the namespaces selected by namespaceSelector.
+                        Otherwise it selects all pods in the namespaces selected by namespaceSelector.
+                      properties:
+                        matchExpressions:
+                          description: matchExpressions is a list of label selector
+                            requirements. The requirements are ANDed.
+                          items:
+                            description: |-
+                              A label selector requirement is a selector that contains values, a key, and an operator that
+                              relates the key and values.
+                            properties:
+                              key:
+                                description: key is the label key that the selector
+                                  applies to.
+                                type: string
+                              operator:
+                                description: |-
+                                  operator represents a key's relationship to a set of values.
+                                  Valid operators are In, NotIn, Exists and DoesNotExist.
+                                type: string
+                              values:
+                                description: |-
+                                  values is an array of string values. If the operator is In or NotIn,
+                                  the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                  the values array must be empty. This array is replaced during a strategic
+                                  merge patch.
+                                items:
+                                  type: string
+                                type: array
+                                x-kubernetes-list-type: atomic
+                            required:
+                            - key
+                            - operator
+                            type: object
+                          type: array
+                          x-kubernetes-list-type: atomic
+                        matchLabels:
+                          additionalProperties:
+                            type: string
+                          description: |-
+                            matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                            map is equivalent to an element of matchExpressions, whose key field is "key", the
+                            operator is "In", and the values array contains only "value". The requirements are ANDed.
+                          type: object
+                      type: object
+                      x-kubernetes-map-type: atomic
+                    podSelector:
+                      description: |-
+                        podSelector is a label selector which selects pods. This field follows standard label
+                        selector semantics; if present but empty, it selects all pods.
+
+                        If namespaceSelector is also set, then the NetworkPolicyPeer as a whole selects
+                        the pods matching podSelector in the Namespaces selected by NamespaceSelector.
+                        Otherwise it selects the pods matching podSelector in the policy's own namespace.
+                      properties:
+                        matchExpressions:
+                          description: matchExpressions is a list of label selector
+                            requirements. The requirements are ANDed.
+                          items:
+                            description: |-
+                              A label selector requirement is a selector that contains values, a key, and an operator that
+                              relates the key and values.
+                            properties:
+                              key:
+                                description: key is the label key that the selector
+                                  applies to.
+                                type: string
+                              operator:
+                                description: |-
+                                  operator represents a key's relationship to a set of values.
+                                  Valid operators are In, NotIn, Exists and DoesNotExist.
+                                type: string
+                              values:
+                                description: |-
+                                  values is an array of string values. If the operator is In or NotIn,
+                                  the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                  the values array must be empty. This array is replaced during a strategic
+                                  merge patch.
+                                items:
+                                  type: string
+                                type: array
+                                x-kubernetes-list-type: atomic
+                            required:
+                            - key
+                            - operator
+                            type: object
+                          type: array
+                          x-kubernetes-list-type: atomic
+                        matchLabels:
+                          additionalProperties:
+                            type: string
+                          description: |-
+                            matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                            map is equivalent to an element of matchExpressions, whose key field is "key", the
+                            operator is "In", and the values array contains only "value". The requirements are ANDed.
+                          type: object
+                      type: object
+                      x-kubernetes-map-type: atomic
+                  type: object
+                maxItems: 32
+                minItems: 1
+                type: array
+              gatewayRef:
+                description: gatewayRef names the gateway, in the site's namespace,
+                  the peers dial.
+                properties:
+                  name:
+                    description: name of the DialinGateway.
+                    minLength: 1
+                    type: string
+                required:
+                - name
+                type: object
+              maxConnections:
+                default: 200
+                description: |-
+                  maxConnections is the limit of the site's open connections in one
+                  gateway pod.
+                format: int32
+                minimum: 1
+                type: integer
+              peers:
+                description: |-
+                  peers are the WireGuard identities of the site, 1 to 16, each with
+                  its own key and address.
+                items:
+                  description: SitePeer is a WireGuard identity of a site.
+                  properties:
+                    address:
+                      description: |-
+                        address is the peer's tunnel address, an IPv4 address inside the
+                        gateway's tunnel subnet.
+                      maxLength: 15
+                      type: string
+                      x-kubernetes-validations:
+                      - message: must be an IPv4 address
+                        rule: isIP(self) && ip(self).family() == 4
+                    publicKey:
+                      description: publicKey is the peer's WireGuard public key, base64.
+                      pattern: ^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw480]=$
+                      type: string
+                  required:
+                  - address
+                  - publicKey
+                  type: object
+                maxItems: 16
+                minItems: 1
+                type: array
+                x-kubernetes-list-map-keys:
+                - publicKey
+                x-kubernetes-list-type: map
+                x-kubernetes-validations:
+                - message: peer addresses must be unique
+                  rule: self.all(p, self.exists_one(q, q.address == p.address))
+              ports:
+                description: |-
+                  ports are the ports of the site's Service, 1 to 32, each with its own
+                  name and Service port.
+                items:
+                  description: SitePort is a port of a site's Service.
+                  properties:
+                    name:
+                      description: |-
+                        name of the Service port: at most 15 lower case letters, digits and
+                        '-', with at least one letter, no "--", and neither starting nor
+                        ending with '-'.
+                      maxLength: 15
+                      pattern: ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$
+                      type: string
+                      x-kubernetes-validations:
+                      - message: must contain a letter and no '--'
+                        rule: self.matches('[a-z]') && !self.contains('--')
+                    port:
+                      description: port of the Service. Sites may use the same port.
+                      format: int32
+                      maximum: 65535
+                      minimum: 1
+                      type: integer
+                    protocol:
+                      default: TCP
+                      description: protocol of the port; only TCP.
+                      enum:
+                      - TCP
+                      type: string
+                    targetPort:
+                      description: targetPort is the port on the remote peers.
+                      format: int32
+                      maximum: 65535
+                      minimum: 1
+                      type: integer
+                  required:
+                  - name
+                  - port
+                  - targetPort
+                  type: object
+                maxItems: 32
+                minItems: 1
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+                x-kubernetes-validations:
+                - message: Service ports must be unique
+                  rule: self.all(p, self.exists_one(q, q.port == p.port))
+              service:
+                default: {}
+                description: service configures the site's Service.
+                properties:
+                  annotations:
+                    additionalProperties:
+                      type: string
+                    description: annotations of the Service.
+                    type: object
+                  labels:
+                    additionalProperties:
+                      type: string
+                    description: labels of the Service.
+                    type: object
+                  name:
+                    description: name of the Service, a DNS-1035 label. Empty means
+                      the site's name.
+                    maxLength: 63
+                    pattern: ^([a-z]([-a-z0-9]*[a-z0-9])?)?$
+                    type: string
+                type: object
+            required:
+            - gatewayRef
+            - peers
+            - ports
+            type: object
+          status:
+            description: status defines the observed state of DialinSite
+            properties:
+              conditions:
+                description: conditions are Accepted, Ready, Degraded and ZoneRedundant.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              observedGeneration:
+                description: observedGeneration is the generation the status describes.
+                format: int64
+                type: integer
+              peers:
+                description: peers has the state of each peer.
+                items:
+                  description: SitePeerStatus is the state of a site's peer.
+                  properties:
+                    address:
+                      description: address of the peer.
+                      type: string
+                    lastHandshake:
+                      description: lastHandshake is the time of the peer's last handshake.
+                      format: date-time
+                      type: string
+                    node:
+                      description: node is the gateway server that holds the peer,
+                        or that last held it.
+                      type: string
+                    publicKey:
+                      description: publicKey of the peer.
+                      type: string
+                    state:
+                      description: state is Connected, ServerDown or NoHandshake.
+                      type: string
+                    zone:
+                      description: zone of node.
+                      type: string
+                  required:
+                  - address
+                  - publicKey
+                  - state
+                  type: object
+                type: array
+              ports:
+                description: ports has the controller's allocation for each port.
+                items:
+                  description: SitePortStatus is the state of a site's port.
+                  properties:
+                    gatewayPort:
+                      description: |-
+                        gatewayPort is the gateway pods' listener port the controller
+                        allocated for the port.
+                      format: int32
+                      type: integer
+                    name:
+                      description: name of the port.
+                      type: string
+                    reachable:
+                      description: reachable is true while a gateway pod reaches the
+                        port on a peer.
+                      type: boolean
+                  required:
+                  - gatewayPort
+                  - name
+                  - reachable
+                  type: object
+                type: array
+              readyPeers:
+                description: readyPeers is the number of connected peers.
+                format: int32
+                type: integer
+              serviceName:
+                description: serviceName is the name of the site's Service.
+                type: string
+              zones:
+                description: zones is the number of distinct zones of the connected
+                  peers.
+                format: int32
+                type: integer
+            type: object
+        required:
+        - spec
+        type: object
+        x-kubernetes-validations:
+        - message: metadata.name must be a DNS-1123 label of at most 63 characters
+          rule: size(self.metadata.name) <= 63 && self.metadata.name.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')
+        - message: metadata.name must be a DNS-1035 label when spec.service.name is
+            empty
+          rule: (has(self.spec.service.name) && self.spec.service.name != '') || (self.metadata.name.size()
+            <= 63 && self.metadata.name.matches('^[a-z]([-a-z0-9]*[a-z0-9])?$'))
+    served: true
+    storage: true
+    subresources:
+      status: {}

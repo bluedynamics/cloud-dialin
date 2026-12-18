@@ -1,0 +1,625 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: dialingateways.dialin.bluedynamics.eu
+spec:
+  group: dialin.bluedynamics.eu
+  names:
+    categories:
+    - dialin
+    kind: DialinGateway
+    listKind: DialinGatewayList
+    plural: dialingateways
+    shortNames:
+    - dgw
+    singular: dialingateway
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.sites
+      name: Sites
+      type: integer
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          DialinGateway is a WireGuard dial-in gateway. Its name is a DNS-1035
+          label of at most 53 characters, so that the names of its objects stay
+          valid; the longest, the Service <name>-wireguard, adds 10.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: spec defines the desired state of DialinGateway
+            properties:
+              forwardPortRange:
+                default: {}
+                description: |-
+                  forwardPortRange is the range of the gateway pods' internal listener
+                  ports, one per site port. It must not contain 8080 or 9090, the pods'
+                  own ports.
+                properties:
+                  from:
+                    default: 20000
+                    description: from is the first port of the range.
+                    format: int32
+                    maximum: 65535
+                    minimum: 1024
+                    type: integer
+                  to:
+                    default: 29999
+                    description: to is the last port of the range.
+                    format: int32
+                    maximum: 65535
+                    minimum: 1024
+                    type: integer
+                type: object
+                x-kubernetes-validations:
+                - message: from must not be greater than to
+                  rule: '!has(self.from) || !has(self.to) || self.from <= self.to'
+                - message: must contain neither 8080 nor 9090, the gateway pods' own
+                    ports
+                  rule: '!has(self.from) || !has(self.to) || (!(self.from <= 8080
+                    && 8080 <= self.to) && !(self.from <= 9090 && 9090 <= self.to))'
+              memberLease:
+                default: {}
+                description: |-
+                  memberLease configures the Lease each gateway pod renews while it is
+                  alive.
+                properties:
+                  duration:
+                    default: 10s
+                    description: duration of the Lease.
+                    pattern: ^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$
+                    type: string
+                    x-kubernetes-validations:
+                    - message: must be a positive duration
+                      rule: duration(self) > duration('0s')
+                  renewInterval:
+                    default: 2s
+                    description: |-
+                      renewInterval is how often the pod renews the Lease: at least 1s, so
+                      that the pods and the controller do not call the API server back to
+                      back, and at most a third of the duration.
+                    pattern: ^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$
+                    type: string
+                    x-kubernetes-validations:
+                    - message: must be at least 1s
+                      rule: duration(self) >= duration('1s')
+                type: object
+              metrics:
+                default: {}
+                description: metrics configures the gateway pods' metrics.
+                properties:
+                  peerDetail:
+                    default: true
+                    description: |-
+                      peerDetail makes the pods export series with a peer label. Off, the
+                      pods export none.
+                    type: boolean
+                type: object
+              networkPolicy:
+                default: {}
+                description: networkPolicy configures the NetworkPolicies of the gateway
+                  pods.
+                properties:
+                  enabled:
+                    default: true
+                    description: enabled makes the controller create the NetworkPolicies.
+                    type: boolean
+                  metricsFrom:
+                    description: |-
+                      metricsFrom are the peers allowed to scrape the gateway pods' metrics.
+                      Empty allows every namespace.
+                    items:
+                      description: |-
+                        NetworkPolicyPeer describes a peer to allow traffic to/from. Only certain combinations of
+                        fields are allowed
+                      properties:
+                        ipBlock:
+                          description: |-
+                            ipBlock defines policy on a particular IPBlock. If this field is set then
+                            neither of the other fields can be.
+                          properties:
+                            cidr:
+                              description: |-
+                                cidr is a string representing the IPBlock
+                                Valid examples are "192.168.1.0/24" or "2001:db8::/64"
+                              type: string
+                            except:
+                              description: |-
+                                except is a slice of CIDRs that should not be included within an IPBlock
+                                Valid examples are "192.168.1.0/24" or "2001:db8::/64"
+                                Except values will be rejected if they are outside the cidr range
+                              items:
+                                type: string
+                              type: array
+                              x-kubernetes-list-type: atomic
+                          required:
+                          - cidr
+                          type: object
+                        namespaceSelector:
+                          description: |-
+                            namespaceSelector selects namespaces using cluster-scoped labels. This field follows
+                            standard label selector semantics; if present but empty, it selects all namespaces.
+
+                            If podSelector is also set, then the NetworkPolicyPeer as a whole selects
+                            the pods matching podSelector in the namespaces selected by namespaceSelector.
+                            Otherwise it selects all pods in the namespaces selected by namespaceSelector.
+                          properties:
+                            matchExpressions:
+                              description: matchExpressions is a list of label selector
+                                requirements. The requirements are ANDed.
+                              items:
+                                description: |-
+                                  A label selector requirement is a selector that contains values, a key, and an operator that
+                                  relates the key and values.
+                                properties:
+                                  key:
+                                    description: key is the label key that the selector
+                                      applies to.
+                                    type: string
+                                  operator:
+                                    description: |-
+                                      operator represents a key's relationship to a set of values.
+                                      Valid operators are In, NotIn, Exists and DoesNotExist.
+                                    type: string
+                                  values:
+                                    description: |-
+                                      values is an array of string values. If the operator is In or NotIn,
+                                      the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                      the values array must be empty. This array is replaced during a strategic
+                                      merge patch.
+                                    items:
+                                      type: string
+                                    type: array
+                                    x-kubernetes-list-type: atomic
+                                required:
+                                - key
+                                - operator
+                                type: object
+                              type: array
+                              x-kubernetes-list-type: atomic
+                            matchLabels:
+                              additionalProperties:
+                                type: string
+                              description: |-
+                                matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                                map is equivalent to an element of matchExpressions, whose key field is "key", the
+                                operator is "In", and the values array contains only "value". The requirements are ANDed.
+                              type: object
+                          type: object
+                          x-kubernetes-map-type: atomic
+                        podSelector:
+                          description: |-
+                            podSelector is a label selector which selects pods. This field follows standard label
+                            selector semantics; if present but empty, it selects all pods.
+
+                            If namespaceSelector is also set, then the NetworkPolicyPeer as a whole selects
+                            the pods matching podSelector in the Namespaces selected by NamespaceSelector.
+                            Otherwise it selects the pods matching podSelector in the policy's own namespace.
+                          properties:
+                            matchExpressions:
+                              description: matchExpressions is a list of label selector
+                                requirements. The requirements are ANDed.
+                              items:
+                                description: |-
+                                  A label selector requirement is a selector that contains values, a key, and an operator that
+                                  relates the key and values.
+                                properties:
+                                  key:
+                                    description: key is the label key that the selector
+                                      applies to.
+                                    type: string
+                                  operator:
+                                    description: |-
+                                      operator represents a key's relationship to a set of values.
+                                      Valid operators are In, NotIn, Exists and DoesNotExist.
+                                    type: string
+                                  values:
+                                    description: |-
+                                      values is an array of string values. If the operator is In or NotIn,
+                                      the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                                      the values array must be empty. This array is replaced during a strategic
+                                      merge patch.
+                                    items:
+                                      type: string
+                                    type: array
+                                    x-kubernetes-list-type: atomic
+                                required:
+                                - key
+                                - operator
+                                type: object
+                              type: array
+                              x-kubernetes-list-type: atomic
+                            matchLabels:
+                              additionalProperties:
+                                type: string
+                              description: |-
+                                matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                                map is equivalent to an element of matchExpressions, whose key field is "key", the
+                                operator is "In", and the values array contains only "value". The requirements are ANDed.
+                              type: object
+                          type: object
+                          x-kubernetes-map-type: atomic
+                      type: object
+                    type: array
+                type: object
+              nodeSelector:
+                additionalProperties:
+                  type: string
+                description: |-
+                  nodeSelector selects the gateway servers; each matching node runs one
+                  gateway pod.
+                minProperties: 1
+                type: object
+              peerIdleTimeout:
+                default: 45s
+                description: |-
+                  peerIdleTimeout is how long a gateway pod holds a peer that sends
+                  nothing, a positive duration such as 45s.
+                pattern: ^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$
+                type: string
+                x-kubernetes-validations:
+                - message: must be a positive duration
+                  rule: duration(self) > duration('0s')
+              podTemplate:
+                default: {}
+                description: podTemplate overrides parts of the gateway pods.
+                properties:
+                  priorityClassName:
+                    description: priorityClassName of the gateway pods.
+                    type: string
+                  resources:
+                    description: resources of the gateway container.
+                    properties:
+                      claims:
+                        description: |-
+                          Claims lists the names of resources, defined in spec.resourceClaims,
+                          that are used by this container.
+
+                          This field depends on the
+                          DynamicResourceAllocation feature gate.
+
+                          This field is immutable. It can only be set for containers.
+                        items:
+                          description: ResourceClaim references one entry in PodSpec.ResourceClaims.
+                          properties:
+                            name:
+                              description: |-
+                                Name must match the name of one entry in pod.spec.resourceClaims of
+                                the Pod where this field is used. It makes that resource available
+                                inside a container.
+                              type: string
+                            request:
+                              description: |-
+                                Request is the name chosen for a request in the referenced claim.
+                                If empty, everything from the claim is made available, otherwise
+                                only the result of this request.
+                              type: string
+                          required:
+                          - name
+                          type: object
+                        type: array
+                        x-kubernetes-list-map-keys:
+                        - name
+                        x-kubernetes-list-type: map
+                      limits:
+                        additionalProperties:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        description: |-
+                          Limits describes the maximum amount of compute resources allowed.
+                          More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                        type: object
+                      requests:
+                        additionalProperties:
+                          anyOf:
+                          - type: integer
+                          - type: string
+                          pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                          x-kubernetes-int-or-string: true
+                        description: |-
+                          Requests describes the minimum amount of compute resources required.
+                          If Requests is omitted for a container, it defaults to Limits if that is explicitly specified,
+                          otherwise to an implementation-defined value. Requests cannot exceed Limits.
+                          More info: https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/
+                        type: object
+                    type: object
+                type: object
+              privateKeySecretRef:
+                description: |-
+                  privateKeySecretRef names the Secret whose key "privateKey" holds the
+                  gateway's WireGuard private key, base64 like `wg genkey`. The
+                  controller generates the key when it is absent.
+                properties:
+                  name:
+                    default: ""
+                    description: |-
+                      Name of the referent.
+                      This field is effectively required, but due to backwards compatibility is
+                      allowed to be empty. Instances of this type with an empty value here are
+                      almost certainly wrong.
+                      More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                    type: string
+                type: object
+                x-kubernetes-map-type: atomic
+              probe:
+                default: {}
+                description: probe configures the gateway pods' probes of the sites'
+                  ports.
+                properties:
+                  failureThreshold:
+                    default: 2
+                    description: |-
+                      failureThreshold is the number of failed probes in a row after which
+                      a port counts as unreachable.
+                    format: int32
+                    minimum: 1
+                    type: integer
+                  interval:
+                    default: 5s
+                    description: |-
+                      interval between two probes of a port, at least 1s: the prober looks
+                      for due probes once a second.
+                    pattern: ^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$
+                    type: string
+                    x-kubernetes-validations:
+                    - message: must be at least 1s
+                      rule: duration(self) >= duration('1s')
+                  timeout:
+                    default: 2s
+                    description: timeout of one probe.
+                    pattern: ^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$
+                    type: string
+                    x-kubernetes-validations:
+                    - message: must be a positive duration
+                      rule: duration(self) > duration('0s')
+                type: object
+              service:
+                default: {}
+                description: service is the UDP Service remote sites dial.
+                properties:
+                  annotations:
+                    additionalProperties:
+                      type: string
+                    description: annotations of the Service.
+                    type: object
+                  nodePort:
+                    default: 31820
+                    description: nodePort of the Service's WireGuard port.
+                    format: int32
+                    maximum: 65535
+                    minimum: 1
+                    type: integer
+                  type:
+                    default: NodePort
+                    description: |-
+                      type of the Service, NodePort or LoadBalancer. It is immutable: the
+                      gateway pods key their address state by public address behind a
+                      NodePort and by node behind a LoadBalancer, and take that choice as a
+                      flag at start. To change the type, delete the gateway and create it
+                      again.
+                    enum:
+                    - NodePort
+                    - LoadBalancer
+                    type: string
+                type: object
+              tolerations:
+                description: tolerations of the gateway pods.
+                items:
+                  description: |-
+                    The pod this Toleration is attached to tolerates any taint that matches
+                    the triple <key,value,effect> using the matching operator <operator>.
+                  properties:
+                    effect:
+                      description: |-
+                        Effect indicates the taint effect to match. Empty means match all taint effects.
+                        When specified, allowed values are NoSchedule, PreferNoSchedule and NoExecute.
+                      type: string
+                    key:
+                      description: |-
+                        Key is the taint key that the toleration applies to. Empty means match all taint keys.
+                        If the key is empty, operator must be Exists; this combination means to match all values and all keys.
+                      type: string
+                    operator:
+                      description: |-
+                        Operator represents a key's relationship to the value.
+                        Valid operators are Exists, Equal, Lt, and Gt. Defaults to Equal.
+                        Exists is equivalent to wildcard for value, so that a pod can
+                        tolerate all taints of a particular category.
+                        Lt and Gt perform numeric comparisons (requires feature gate TaintTolerationComparisonOperators).
+                      type: string
+                    tolerationSeconds:
+                      description: |-
+                        TolerationSeconds represents the period of time the toleration (which must be
+                        of effect NoExecute, otherwise this field is ignored) tolerates the taint. By default,
+                        it is not set, which means tolerate the taint forever (do not evict). Zero and
+                        negative values will be treated as 0 (evict immediately) by the system.
+                      format: int64
+                      type: integer
+                    value:
+                      description: |-
+                        Value is the taint value the toleration matches to.
+                        If the operator is Exists, the value should be empty, otherwise just a regular string.
+                      type: string
+                  type: object
+                type: array
+              tunnelAddress:
+                description: |-
+                  tunnelAddress is the gateway's tunnel address and, by its prefix, the
+                  tunnel subnet: an IPv4 CIDR with a prefix length of at most 30, for
+                  example 10.33.0.1/24. It is immutable: the gateway pods take it as a
+                  flag at start. To change it, delete the gateway and create it again.
+                maxLength: 18
+                type: string
+                x-kubernetes-validations:
+                - message: must be an IPv4 CIDR with a prefix length of at most 30,
+                    for example 10.33.0.1/24
+                  rule: isCIDR(self) && cidr(self).ip().family() == 4 && cidr(self).prefixLength()
+                    <= 30
+              zoneLabel:
+                default: topology.kubernetes.io/zone
+                description: zoneLabel is the node label that names a node's failure
+                  domain.
+                type: string
+            required:
+            - nodeSelector
+            - tunnelAddress
+            type: object
+            x-kubernetes-validations:
+            - fieldPath: .tunnelAddress
+              message: tunnelAddress is immutable; delete the gateway and create it
+                again to change it
+              rule: self.tunnelAddress == oldSelf.tunnelAddress
+            - fieldPath: .service.type
+              message: service.type is immutable; delete the gateway and create it
+                again to change it
+              rule: '(has(self.service) && has(self.service.type) ? self.service.type
+                : ''NodePort'') == (has(oldSelf.service) && has(oldSelf.service.type)
+                ? oldSelf.service.type : ''NodePort'')'
+          status:
+            description: status defines the observed state of DialinGateway
+            properties:
+              conditions:
+                description: conditions are Ready, KeyReady and Degraded.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              endpoints:
+                description: endpoints has one entry per gateway server.
+                items:
+                  description: GatewayEndpoint is a gateway server as remote sites
+                    reach it.
+                  properties:
+                    address:
+                      description: |-
+                        address is the server's public address and port, for example
+                        203.0.113.11:31820. Empty while the node has no public address.
+                      type: string
+                    duplicateAddress:
+                      description: |-
+                        duplicateAddress is true when another node of the gateway has the same
+                        public address.
+                      type: boolean
+                    node:
+                      description: node is the server's Node.
+                      type: string
+                    ready:
+                      description: |-
+                        ready is set from the member Lease of the gateway pod on the node: true
+                        while the controller judges that member alive, that is, while its Lease
+                        is renewed within its duration. It does not follow the pod's readiness.
+                      type: boolean
+                    zone:
+                      description: zone is the node's zoneLabel value.
+                      type: string
+                  required:
+                  - node
+                  - ready
+                  type: object
+                type: array
+              observedGeneration:
+                description: observedGeneration is the generation the status describes.
+                format: int64
+                type: integer
+              publicKey:
+                description: publicKey is the gateway's WireGuard public key, base64.
+                type: string
+              sites:
+                description: sites is the number of the gateway's accepted sites.
+                format: int32
+                type: integer
+            type: object
+        required:
+        - spec
+        type: object
+        x-kubernetes-validations:
+        - message: metadata.name must be a DNS-1035 label of at most 53 characters
+          rule: self.metadata.name.size() <= 53 && self.metadata.name.matches('^[a-z]([-a-z0-9]*[a-z0-9])?$')
+    served: true
+    storage: true
+    subresources:
+      status: {}

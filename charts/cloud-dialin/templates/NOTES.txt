@@ -1,0 +1,13 @@
+cloud-dialin {{ .Chart.AppVersion }} is installed as release {{ .Release.Name }} in namespace {{ .Release.Namespace }}.
+
+cert-manager must be installed in the cluster: it issues the webhook's serving
+certificate and injects its CA into the ValidatingWebhookConfiguration. Without
+it the controller's pods stay in ContainerCreating, waiting for the certificate Secret.
+
+The CRDs in crds/ are installed with the first install only. Helm neither
+upgrades nor deletes them: apply a new chart version's CRDs by hand
+(kubectl apply --server-side -f crds/ in the unpacked chart) before you upgrade.
+
+Check the controller:
+
+  kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ include "cloud-dialin.fullname" . }}-controller

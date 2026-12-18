@@ -1,0 +1,119 @@
+suite: controller Deployment
+templates:
+  - templates/deployment.yaml
+release:
+  name: cloud-dialin
+  namespace: cloud-dialin-system
+tests:
+  - it: runs two replicas with the controller's flags
+    asserts:
+      - equal: {path: metadata.name, value: cloud-dialin-controller}
+      - equal: {path: spec.replicas, value: 2}
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value:
+            - --leader-elect
+            - --health-probe-bind-address=:8081
+            - --metrics-bind-address=:8443
+            - --webhook-cert-path=/tmp/k8s-webhook-server/serving-certs
+            - --webhook-port=9443
+            - --gateway-image=ghcr.io/bluedynamics/cloud-dialin-gateway:0.1.0
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: ghcr.io/bluedynamics/cloud-dialin-controller:0.1.0
+  - it: takes the gateway tag from the values
+    set:
+      image.gateway.tag: dev
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --gateway-image=ghcr.io/bluedynamics/cloud-dialin-gateway:dev
+  - it: waits for the webhook server before it is ready
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.httpGet
+          value: {path: /readyz, port: 8081}
+      - equal:
+          path: spec.template.spec.containers[0].livenessProbe.httpGet
+          value: {path: /healthz, port: 8081}
+  - it: runs restricted
+    asserts:
+      - equal: {path: spec.template.spec.securityContext.runAsNonRoot, value: true}
+      - equal: {path: spec.template.spec.securityContext.seccompProfile.type, value: RuntimeDefault}
+      - equal: {path: 'spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem', value: true}
+      - equal: {path: 'spec.template.spec.containers[0].securityContext.allowPrivilegeEscalation', value: false}
+      - equal: {path: 'spec.template.spec.containers[0].securityContext.capabilities.drop', value: [ALL]}
+  - it: mounts the certificate Secret read-only
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].volumeMounts[0]
+          value: {name: webhook-certs, mountPath: /tmp/k8s-webhook-server/serving-certs, readOnly: true}
+      - equal:
+          path: spec.template.spec.volumes[0]
+          value: {name: webhook-certs, secret: {secretName: cloud-dialin-webhook-cert}}
+  - it: labels the pods with the component
+    asserts:
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            app.kubernetes.io/name: cloud-dialin
+            app.kubernetes.io/instance: cloud-dialin
+            app.kubernetes.io/component: controller
+      - equal:
+          path: spec.template.metadata.labels["app.kubernetes.io/component"]
+          value: controller
+  - it: spreads two replicas over nodes
+    asserts:
+      - equal:
+          path: spec.template.spec.topologySpreadConstraints
+          value:
+            - maxSkew: 1
+              topologyKey: kubernetes.io/hostname
+              whenUnsatisfiable: DoNotSchedule
+              nodeTaintsPolicy: Honor
+              labelSelector:
+                matchLabels:
+                  app.kubernetes.io/name: cloud-dialin
+                  app.kubernetes.io/instance: cloud-dialin
+                  app.kubernetes.io/component: controller
+  - it: also spreads over zones as a preference
+    set:
+      spreadOverZones: true
+    asserts:
+      - lengthEqual: {path: spec.template.spec.topologySpreadConstraints, count: 2}
+      - equal: {path: 'spec.template.spec.topologySpreadConstraints[1].topologyKey', value: topology.kubernetes.io/zone}
+      - equal: {path: 'spec.template.spec.topologySpreadConstraints[1].whenUnsatisfiable', value: ScheduleAnyway}
+  - it: does not spread one replica
+    set:
+      replicaCount: 1
+    asserts:
+      - notExists: {path: spec.template.spec.topologySpreadConstraints}
+  - it: uses the given topologySpreadConstraints as they are
+    set:
+      spreadOverZones: true
+      topologySpreadConstraints:
+        - maxSkew: 2
+          topologyKey: example.com/rack
+          whenUnsatisfiable: ScheduleAnyway
+    asserts:
+      - equal:
+          path: spec.template.spec.topologySpreadConstraints
+          value:
+            - maxSkew: 2
+              topologyKey: example.com/rack
+              whenUnsatisfiable: ScheduleAnyway
+  - it: turns the metrics endpoint off
+    set:
+      metrics.enabled: false
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --metrics-bind-address=0
+  - it: passes scheduling values through
+    set:
+      nodeSelector: {node-role.kubernetes.io/control-plane: ""}
+      tolerations:
+        - {key: node-role.kubernetes.io/control-plane, operator: Exists, effect: NoSchedule}
+    asserts:
+      - equal: {path: 'spec.template.spec.nodeSelector["node-role.kubernetes.io/control-plane"]', value: ""}
+      - equal: {path: 'spec.template.spec.tolerations[0].key', value: node-role.kubernetes.io/control-plane}

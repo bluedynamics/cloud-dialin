@@ -1,0 +1,22 @@
+apiVersion: v2
+name: cloud-dialin
+description: Kubernetes operator that runs userspace WireGuard gateways (cloud-dialin)
+type: application
+# Placeholders: the release workflow sets both from the git tag.
+version: 0.1.0
+appVersion: "0.1.0"
+# CRDs are in crds/, which Helm installs once and never upgrades or deletes.
+kubeVersion: ">=1.31.0-0"
+keywords:
+  - wireguard
+  - vpn
+  - operator
+  - kubernetes
+home: https://github.com/bluedynamics/cloud-dialin
+sources:
+  - https://github.com/bluedynamics/cloud-dialin
+maintainers:
+  - name: bluedynamics
+    url: https://github.com/bluedynamics
+annotations:
+  artifacthub.io/license: Apache-2.0

@@ -1,0 +1,20 @@
+{{- /*
+The webhooks are controller-gen's output, copied into files/ by `make manifests`;
+only the Service they call and the CA injection are set here. Rules, match
+conditions, failure policy, side effects and timeout stay as generated.
+*/}}
+{{- $webhooks := (.Files.Get "files/webhooks.yaml" | fromYaml).webhooks }}
+{{- $service := dict "name" (include "cloud-dialin.webhookServiceName" .) "namespace" .Release.Namespace }}
+{{- range $webhook := $webhooks }}
+{{- $_ := set $webhook.clientConfig "service" (merge (dict "path" $webhook.clientConfig.service.path) $service) }}
+{{- end }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: {{ include "cloud-dialin.fullname" . }}
+  labels:
+    {{- include "cloud-dialin.labels" . | nindent 4 }}
+  annotations:
+    cert-manager.io/inject-ca-from: {{ .Release.Namespace }}/{{ include "cloud-dialin.webhookCertName" . }}
+webhooks:
+  {{- toYaml $webhooks | nindent 2 }}

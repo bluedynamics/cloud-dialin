@@ -1,0 +1,16 @@
+# Values for the e2e tests: the images loaded into kind, one controller replica
+# on the control-plane node, so that no test that pauses a gateway node freezes
+# the controller whose status writes it checks.
+replicaCount: 1
+image:
+  controller:
+    tag: dev
+    pullPolicy: IfNotPresent
+  gateway:
+    tag: dev
+nodeSelector:
+  node-role.kubernetes.io/control-plane: ""
+tolerations:
+  - key: node-role.kubernetes.io/control-plane
+    operator: Exists
+    effect: NoSchedule

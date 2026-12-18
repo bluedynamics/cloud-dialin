@@ -46,6 +46,24 @@ help: ## Display this help.
 .PHONY: manifests
 manifests: controller-gen ## Generate WebhookConfiguration, ClusterRole and CustomResourceDefinition objects.
 	"$(CONTROLLER_GEN)" rbac:roleName=manager-role crd webhook paths="./..." output:crd:artifacts:config=config/crd/bases
+	cp config/crd/bases/dialin.bluedynamics.eu_dialingateways.yaml config/crd/bases/dialin.bluedynamics.eu_dialinsites.yaml charts/cloud-dialin/crds/
+	cp config/rbac/role.yaml charts/cloud-dialin/files/manager-role.yaml
+	cp config/webhook/manifests.yaml charts/cloud-dialin/files/webhooks.yaml
+
+.PHONY: check-generated
+check-generated: manifests generate ## Fail if the generated files and the chart's copies of them are out of date with the Go types.
+	@git diff --exit-code -- api config charts/cloud-dialin/crds charts/cloud-dialin/files || { \
+		echo "Generated files are out of date. Run 'make manifests generate' and commit the result."; \
+		exit 1; }
+
+.PHONY: helm-lint
+helm-lint: helm ## Lint the Helm chart with its default values and with the e2e values.
+	"$(HELM)" lint charts/cloud-dialin
+	"$(HELM)" lint charts/cloud-dialin -f e2e/setup/chart-values.yaml
+
+.PHONY: helm-unittest
+helm-unittest: helm helm-plugins ## Run the Helm chart's unit tests.
+	HELM_PLUGINS="$(HELM_PLUGINS)" "$(HELM)" unittest charts/cloud-dialin
 
 .PHONY: generate
 generate: controller-gen ## Generate code containing DeepCopy, DeepCopyInto, and DeepCopyObject method implementations.
@@ -265,10 +283,14 @@ KUSTOMIZE ?= $(LOCALBIN)/kustomize
 CONTROLLER_GEN ?= $(LOCALBIN)/controller-gen
 ENVTEST ?= $(LOCALBIN)/setup-envtest
 GOLANGCI_LINT = $(LOCALBIN)/golangci-lint
+HELM ?= $(LOCALBIN)/helm
+HELM_PLUGINS ?= $(LOCALBIN)/helm-plugins
 
 ## Tool Versions
 KUSTOMIZE_VERSION ?= v5.8.3
 CONTROLLER_TOOLS_VERSION ?= v0.23.0
+HELM_VERSION ?= v4.3.3
+HELM_UNITTEST_VERSION ?= v1.3.0
 
 #ENVTEST_VERSION is the controller-runtime version to use for setup-envtest, derived from go.mod
 ENVTEST_VERSION ?= $(shell v='$(call gomodver,sigs.k8s.io/controller-runtime)'; \
@@ -285,6 +307,21 @@ GOLANGCI_LINT_VERSION ?= v2.16.0
 kustomize: $(KUSTOMIZE) ## Download kustomize locally if necessary.
 $(KUSTOMIZE): $(LOCALBIN)
 	$(call go-install-tool,$(KUSTOMIZE),sigs.k8s.io/kustomize/kustomize/v5,$(KUSTOMIZE_VERSION))
+
+.PHONY: helm
+helm: $(HELM) ## Download helm locally if necessary.
+$(HELM): $(LOCALBIN)
+	$(call go-install-tool,$(HELM),helm.sh/helm/v4/cmd/helm,$(HELM_VERSION))
+
+# helm-unittest is a Helm plugin: installing it into bin/ leaves the user's
+# own Helm plugins untouched.
+.PHONY: helm-plugins
+helm-plugins: $(LOCALBIN)/.helm-unittest-$(HELM_UNITTEST_VERSION) ## Install the helm-unittest plugin into bin/ if necessary.
+$(LOCALBIN)/.helm-unittest-$(HELM_UNITTEST_VERSION): $(HELM)
+	rm -rf "$(HELM_PLUGINS)"
+	mkdir -p "$(HELM_PLUGINS)"
+	HELM_PLUGINS="$(HELM_PLUGINS)" "$(HELM)" plugin install https://github.com/helm-unittest/helm-unittest.git --version $(HELM_UNITTEST_VERSION) --verify=false
+	touch "$@"
 
 .PHONY: controller-gen
 controller-gen: $(CONTROLLER_GEN) ## Download controller-gen locally if necessary.

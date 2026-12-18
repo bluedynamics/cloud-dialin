@@ -1,0 +1,74 @@
+suite: RBAC
+release:
+  name: cloud-dialin
+  namespace: cloud-dialin-system
+tests:
+  - it: gives the manager ClusterRole the rules controller-gen generated
+    template: templates/clusterrole.yaml
+    asserts:
+      - equal: {path: metadata.name, value: cloud-dialin-manager}
+      - lengthEqual: {path: rules, count: 13}
+      - contains:
+          path: rules
+          content:
+            apiGroups: [dialin.bluedynamics.eu]
+            resources: [dialingateways/status, dialinsites/status]
+            verbs: [get, patch, update]
+      - contains:
+          path: rules
+          content:
+            apiGroups: [coordination.k8s.io]
+            resources: [leases]
+            verbs: [create, delete, get, list, update]
+  - it: binds the manager ClusterRole to the controller's ServiceAccount
+    template: templates/clusterrolebinding.yaml
+    asserts:
+      - equal: {path: roleRef.name, value: cloud-dialin-manager}
+      - equal: {path: 'subjects[0]', value: {kind: ServiceAccount, name: cloud-dialin-controller, namespace: cloud-dialin-system}}
+  - it: creates the controller's ServiceAccount
+    template: templates/serviceaccount.yaml
+    asserts:
+      - equal: {path: metadata.name, value: cloud-dialin-controller}
+  - it: grants leader election in a Role
+    template: templates/leader-election-rbac.yaml
+    documentSelector: {path: kind, value: Role}
+    asserts:
+      - equal: {path: metadata.name, value: cloud-dialin-leader-election}
+      - contains:
+          path: rules
+          content:
+            apiGroups: [coordination.k8s.io]
+            resources: [leases]
+            verbs: [get, list, watch, create, update, patch, delete]
+  - it: binds the leader election Role to the controller's ServiceAccount
+    template: templates/leader-election-rbac.yaml
+    documentSelector: {path: kind, value: RoleBinding}
+    asserts:
+      - equal: {path: roleRef.name, value: cloud-dialin-leader-election}
+      - equal: {path: 'subjects[0].name', value: cloud-dialin-controller}
+  - it: protects the metrics endpoint with the auth ClusterRole
+    template: templates/metrics-rbac.yaml
+    documentIndex: 0
+    asserts:
+      - equal: {path: kind, value: ClusterRole}
+      - equal: {path: metadata.name, value: cloud-dialin-metrics-auth}
+  - it: renders no metrics RBAC with metrics off
+    template: templates/metrics-rbac.yaml
+    set:
+      metrics.enabled: false
+    asserts:
+      - hasDocuments: {count: 0}
+  - it: renders no metrics-reader binding without readerSubjects
+    template: templates/metrics-rbac.yaml
+    asserts:
+      - hasDocuments: {count: 3}
+  - it: binds the metrics-reader ClusterRole to readerSubjects
+    template: templates/metrics-rbac.yaml
+    set:
+      metrics.readerSubjects:
+        - {kind: ServiceAccount, name: prometheus, namespace: monitoring}
+    documentIndex: 3
+    asserts:
+      - equal: {path: kind, value: ClusterRoleBinding}
+      - equal: {path: roleRef.name, value: cloud-dialin-metrics-reader}
+      - equal: {path: 'subjects[0].name', value: prometheus}

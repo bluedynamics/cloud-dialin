@@ -1,0 +1,13 @@
+{{- /*
+The rules are controller-gen's output, copied into files/ by `make manifests`,
+so that the controller holds every permission it grants in a Role (RBAC
+escalation check) and the chart cannot drift from the kubebuilder markers.
+*/}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "cloud-dialin.fullname" . }}-manager
+  labels:
+    {{- include "cloud-dialin.labels" . | nindent 4 }}
+rules:
+  {{- (.Files.Get "files/manager-role.yaml" | fromYaml).rules | toYaml | nindent 2 }}
