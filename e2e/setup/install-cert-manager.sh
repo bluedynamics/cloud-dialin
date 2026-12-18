@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install cert-manager into a kind cluster from its official release manifest.
-# It issues the controller's webhook certificate through kubebuilder's
-# config/certmanager overlay (C35), so make e2e-deploy needs it running first.
+# The chart issues the controller's webhook certificate through it (C35), so
+# make e2e-deploy needs it running first.
 # The script returns once cert-manager's three Deployments are Available and
 # its webhook admits an Issuer.
 # Usage: install-cert-manager.sh <kind cluster name>

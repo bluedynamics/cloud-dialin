@@ -66,12 +66,13 @@ const (
 	// callerName names the pod, on worker-2, from which the tests call the site.
 	callerName = "caller"
 
-	// The controller's Deployment, as make e2e-deploy creates it from
-	// config/e2e with one replica, and the labels of its pods.
+	// The controller's Deployment, as make e2e-deploy installs it with the
+	// chart and e2e/setup/chart-values.yaml (one replica), and the labels of
+	// its pods.
 	controllerNamespace = "cloud-dialin-system"
-	controllerName      = "cloud-dialin-controller-manager"
+	controllerName      = "cloud-dialin-controller"
 	controllerReplicas  = 1
-	controllerSelector  = "control-plane=controller-manager,app.kubernetes.io/name=cloud-dialin"
+	controllerSelector  = "app.kubernetes.io/name=cloud-dialin,app.kubernetes.io/component=controller"
 
 	gatewayLabel = "dialin.bluedynamics.eu/gateway"
 	gatewayNodes = 4
@@ -418,14 +419,16 @@ func newSite(name string, remotes []*remote, ports []sitePort) *v1alpha1.DialinS
 
 // create creates obj. Right after the controller has started, its webhook
 // may not answer yet, and the API server fails the call with an internal
-// error; such a call is retried for up to 2 min.
+// error, ServiceUnavailable or a timeout, depending on its version; such a
+// call is retried for up to 2 min.
 func (h *harness) create(t *testing.T, obj client.Object) {
 	t.Helper()
 	var lastErr error
 	err := wait.PollUntilContextTimeout(t.Context(), 2*time.Second, 2*time.Minute, true,
 		func(ctx context.Context) (bool, error) {
 			lastErr = h.api.Create(ctx, obj)
-			if apierrors.IsInternalError(lastErr) {
+			if apierrors.IsInternalError(lastErr) || apierrors.IsServiceUnavailable(lastErr) ||
+				apierrors.IsTimeout(lastErr) || apierrors.IsServerTimeout(lastErr) {
 				return false, nil
 			}
 			return true, lastErr

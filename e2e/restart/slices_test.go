@@ -29,6 +29,7 @@ import (
 	discoveryv1 "k8s.io/api/discovery/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/bluedynamics/cloud-dialin/internal/epslices"
 )
@@ -207,6 +208,27 @@ func TestTwoSlicesForOnePod(t *testing.T) {
 		}
 		return err
 	}
+	// Registered before the delete below, so it runs after it (cleanups run
+	// last in, first out). On Cilium, deleting the copy leaves worker-1's
+	// backend dropped until that node's remaining EndpointSlice changes
+	// again; touching the original makes it change, so that no later test
+	// depends on the order of the files. On kindnet this changes nothing.
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		remaining, err := h.worker1Slice(ctx)
+		if err != nil {
+			t.Logf("touch worker-1's slice: %v", err)
+			return
+		}
+		patch := fmt.Sprintf(`{"metadata":{"annotations":{"dialin.bluedynamics.eu/e2e-touched":%q}}}`,
+			time.Now().Format(time.RFC3339Nano))
+		_, err = h.cs.DiscoveryV1().EndpointSlices(namespace).Patch(ctx, remaining.Name,
+			types.MergePatchType, []byte(patch), metav1.PatchOptions{})
+		if err != nil {
+			t.Logf("touch worker-1's slice: %v", err)
+		}
+	})
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
