@@ -777,6 +777,17 @@ func TestFailedServiceApplyKeepsTheOldService(t *testing.T) {
 	}, 3*time.Second, 100*time.Millisecond)
 
 	failing.Store(false)
+	// The failed applies put the request on controller-runtime's error backoff,
+	// which doubles and may wait seconds. The test checks the outcome, not the
+	// backoff, so an event on the gateway reconciles at once.
+	require.NoError(t, retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		var gw v1alpha1.DialinGateway
+		if err := env.Client.Get(t.Context(), client.ObjectKey{Namespace: ns, Name: "main"}, &gw); err != nil {
+			return err
+		}
+		gw.Annotations = map[string]string{"test/poke": "1"}
+		return env.Client.Update(t.Context(), &gw)
+	}))
 	eventuallyWithin(t, 5*time.Second, func(c *assert.CollectT) {
 		site := siteOf(c, ns, "acme")
 		assert.Equal(c, "acme-new", site.Status.ServiceName)
