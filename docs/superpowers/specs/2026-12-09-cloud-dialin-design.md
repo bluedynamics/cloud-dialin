@@ -265,8 +265,9 @@ site get no calls for it.
 
 Two components:
 
-- **Controller** (`cmd/controller`, Deployment with replicas in more than one
-  zone, controller-runtime leader election): reconciles the custom
+- **Controller** (`cmd/controller`, Deployment with two replicas spread over
+  nodes by default, over zones too with the chart's `spreadOverZones`
+  option, controller-runtime leader election): reconciles the custom
   resources, generates the gateway key, creates the gateway DaemonSet, the
   UDP Service, the site Services and the NetworkPolicy, allocates the internal
   ports, runs the admission webhooks, and writes all `DialinSite` and
@@ -417,10 +418,13 @@ with a Service the operator does not own, a probe timeout that is not below
 the interval, a `peerIdleTimeout` below three probe intervals, and member
 Lease fields the gateway would refuse (a duration in whole seconds of at
 least 1 s, a renew interval of at most a third of it). It does not check an
-update of an object that is being deleted, and the webhook configurations
-skip such updates, so removing a finalizer always works, also while the
-webhook is down. A `gatewayRef` to a missing gateway only produces a
-warning, so creation order does not matter.
+update of an object that is being deleted while the update leaves the spec
+as it was, and the webhook configurations skip such updates
+(`!has(object.metadata.deletionTimestamp) || object.spec !=
+oldObject.spec`), so removing a finalizer always works, also while the
+webhook is down; a spec change of a deleting object is checked, so a site
+held in deletion cannot take another site's peer. A `gatewayRef` to a
+missing gateway only produces a warning, so creation order does not matter.
 The controller re-checks the same rules and sets `Accepted=False` with a
 reason, because objects can exist from before the webhook ran. Gateway pods
 ignore peers of sites that are not `Accepted`, and skip a site that fails
@@ -653,7 +657,12 @@ of the pod that wrote it, and `dialin.bluedynamics.eu/pod`, the identity of
 that pod's start: the pod's name, `-` and a random suffix the process picks
 at start. A container that restarts in place keeps the pod's name but gets a
 new identity, so the slices of every start can be selected apart. A value
-longer than a label value may be is cut and ends in a hash. The pod reports
+longer than a label value may be is cut and ends in a hash. A slice is named
+`<serviceName>.<identity>`: a Service name has no dot and an identity is
+unique per start, so two starts of a pod never share a slice name. A name
+has at most 127 characters; the cut with a hash at 253 characters stays as
+a guard. Slices that earlier versions named `<serviceName>.<node>` are
+found by their labels like all others and need no migration. The pod reports
 ready only after its takeover and one complete slice sync, so a rollout
 moves to the next server only when this one is back in its sites' Services.
 
@@ -673,13 +682,12 @@ for a pod with hundreds of sites: one call deletes 500 slices in about
 0.3 s.
 
 The new pod on the node is never hit, because its slices carry another
-identity. A rest stays: the API server's `DeleteCollection` lists its
-matches and then deletes each by name, without a UID precondition, and slice
-names are stable (`<serviceName>.<node>`). A new pod that writes a slice of
-the same name while another pod's delete of its predecessor runs can lose
-it; the window is the server-side duration of that one call, about 250 ms
-for 500 slices. The slice returns at the pod's next read of its slices
-(below), at the latest after 5 minutes.
+identity in their labels and in their names. The API server's
+`DeleteCollection` lists its matches and then deletes each by name, without
+a UID precondition; since a slice's name carries the identity of its start
+(see "EndpointSlices"), a name that one start's delete listed is never a
+name the next start writes. Per-object deletes with preconditions, which
+would turn one call per dead member into one per slice, were rejected.
 
 A pod judges another member dead when that member's Lease keeps the same
 `renewTime` and holder for the Lease's duration, timed on the observing
@@ -690,7 +698,9 @@ and only after a round in which both its own renewal and its read of the
 Leases succeeded, so a pod cut off from the API server deletes nothing.
 While a member stays dead, the pod deletes its slices again every 60 s, in
 case its pod wrote one meanwhile; a delete that failed is tried again at the
-next read of the Leases.
+next read of the Leases. The controller logs such a delete at Info the first
+time and at the first success after a failure, and the repeats every 60 s and
+the failures after the first only at V(1).
 
 A starting pod deletes all slices of the gateway labelled with its node,
 with one call, before it writes its own, which removes those a crashed
@@ -713,10 +723,30 @@ and its node no longer exists or no longer matches the gateway's
 `nodeSelector`. Every 60 s it deletes the gateway's slices whose node label
 names no gateway node, and an address-state ConfigMap when no gateway node
 has its address (or its node, when keyed by node) and its recorded node is
-no longer a gateway node. The pods set owner references (without blocking
+no longer a gateway node; it decides on the ConfigMaps it listed and reads
+none of them again. After a failed sweep the next one waits 5 s, doubling up
+to the sweep interval of 60 s, and a successful sweep resets that, so an
+API server that refuses the sweep is not called at every read of the
+Leases. The pods set owner references (without blocking
 deletion): on their Lease and address state to the `DialinGateway`, on
 their slices to the `DialinSite`, so deleting a gateway or a site removes
 them.
+
+The controller writes a site's status as its peers' handshakes change: at
+the capacity target about 8 status patches a second, one per rekey. A site
+update therefore reaches the gateway pods' informers, and passes the
+controller's site watch, only when it changes what the pods translate: the
+site's generation (its spec, and the start of a deletion), the status of
+its `Accepted` condition, `status.serviceName`, or `status.ports` as pairs
+of name and gateway port. A test ties this to the fields `Translate` reads.
+Status-only patches thus make no pod translate the sites and run no sites
+reconcile; at the target one translation of 500 sites takes about 27 ms and
+7.5 MB, which every pod would otherwise spend 8 times a second. A deleting
+site stays served until it is gone, because the translation does not read
+`deletionTimestamp`. Gateway updates still reach the pods at every write;
+they are rare. Without status-only events, a status patch that meets a
+conflict is no longer followed by the newer version's event: the sites and
+the gateway reconciler log the conflict at V(1) and try again after 1 s.
 
 **Address state.** Each pod writes the peers it holds, with their observed
 endpoint and last handshake, to a ConfigMap named after the public address
@@ -893,11 +923,41 @@ check. The first deployment needs tens of sites today, hundreds later.
 ### Keys
 
 Without `privateKeySecretRef` the controller generates a key into the Secret
-`<gateway>-key` (owned by the gateway). With it, the controller uses the
+`<gateway>-key`, which names the gateway as its controller, so deleting the
+gateway deletes its key. With it, the controller uses the
 given Secret and never modifies it; this lets an existing deployment keep its
 server key so remote configs stay unchanged. The public key goes into the
 gateway's status. The docs show how to build a remote config from
-`status.publicKey`, `status.endpoints` and the peer's own address.
+`status.publicKey`, `status.endpoints` and the peer's own address, and say
+to back up `<gateway>-key` or to use `privateKeySecretRef`.
+
+**The key guard.** A new key would break every remote's config, so the
+controller never replaces a generated key that existed. `status.publicKey`
+is its memory that one did. For `<gateway>-key`:
+
+| The Secret | `status.publicKey` | The controller |
+|---|---|---|
+| missing | empty | generates the key into it |
+| missing | set | `KeyReady=False`, reason `GeneratedKeyMissing`; creates nothing |
+| present, controlled by this gateway | empty, or the Secret's public key | uses it |
+| present, without a controller (restored from a backup) | empty, or the Secret's public key | adopts it as the gateway's and uses it |
+| present, controlled by this gateway or by none | set to another public key (a wrong backup, or edited by hand) | `KeyReady=False`, reason `GeneratedKeyChanged`; neither uses nor adopts it |
+| present, controlled by another object (a deleted gateway's Secret that the garbage collector has not removed yet) | any | `KeyReady=False`, reason `SecretNotOwned`; does not use it, and continues once the garbage collector has deleted it |
+
+The messages of `GeneratedKeyMissing` and `GeneratedKeyChanged` name the two
+ways out: restore the Secret with the gateway's key, or delete the gateway
+and create it again for a new key, which changes every remote config. With
+`KeyReady=False` the reconcile stops as before: the DaemonSet, the pods and
+`status.publicKey` stay, and the controller checks again every 10 s. The
+guard applies while the gateway's pods use the generated Secret, as the
+DaemonSet's `--private-key-secret` flag shows, or while there are no pods;
+after `privateKeySecretRef` is removed, the pods still name the referenced
+Secret, and the generated Secret is generated or adopted as for a new
+gateway. `privateKeySecretRef` is not guarded: a Secret the user manages may
+change on purpose. Secrets are not watched, because a watch needs list and
+watch on every Secret, so `KeyReady` reflects the Secret as of the
+gateway's last reconcile, which node, pod, DaemonSet and site changes
+trigger. A status lost together with its Secret still yields a new key.
 
 ### Monitoring
 
@@ -972,20 +1032,35 @@ node that joins in that window counts as down until the first pass.
 
 **Availability.** Recording rules compute the share of time each site was
 ready over 1, 7 and 30 days from `dialin_site_ready`, for reports and
-service level objectives. Scrape gaps count as unknown, not as down.
+service level objectives. They average `dialin_site_ready` over 5 minutes
+first and then over the longer windows, which keeps a 30-day rule cheap;
+scrape gaps count as unknown, not as down.
 
-**Shipped with the Helm chart**, each part optional:
+**Shipped with the Helm chart**, each part off by default and switched on in
+the chart's `monitoring` values, because the Prometheus Operator's CRDs and
+a Grafana sidecar are the cluster's:
 
-- a `PodMonitor`;
-- a `PrometheusRule` with the recording rules and example alerts (site down
-  for 2 minutes, by reason; site not zone-redundant; gateway server gone;
-  duplicate identity);
-- two Grafana dashboards as ConfigMaps for the Grafana sidecar (label
-  configurable): an overview of all sites (ready, connected peers n of m,
-  zones, availability, current reason) and of the gateway servers (up,
-  peers held, takeover times), and a site detail dashboard with a site
-  selector (peers with their server and zone, ports, probe latency, calls
-  and errors, traffic, handshakes, endpoint changes, release reasons).
+- a `PodMonitor` for the gateway pods' port `metrics` in every namespace,
+  because the gateways live in their owners' namespaces;
+- a `ServiceMonitor` for the controller's metrics over HTTPS (8443), with
+  the scraping ServiceAccount's token, which the controller accepts only
+  from a subject bound to the metrics-reader ClusterRole (the chart binds
+  the subjects listed in its values); it keeps the series' own `namespace`
+  label (`honorLabels`), which names the gateway's namespace, not the
+  controller's;
+- a `PrometheusRule` with the recording rules and four example alerts, each
+  with its own switch, `for` and severity: site down for 2 minutes, one
+  alert per site and reason, so a change of the reason starts the 2 minutes
+  again; site not zone-redundant; gateway server gone; duplicate identity;
+- two Grafana dashboards, one ConfigMap each, for the Grafana sidecar
+  (label `grafana_dashboard: "1"`, configurable): an overview of all sites
+  (ready, connected peers n of m, zones, availability, current reason) and
+  of the gateway servers (up, peers held, takeover times), and a site
+  detail dashboard with a site selector (peers with their server, ports,
+  probe latency, calls and errors, traffic, handshakes, endpoint changes,
+  release reasons). The site dashboard shows each peer's server (node), not
+  its zone, because no metric carries a peer's zone; the site's zone count
+  comes from `dialin_site_zones`.
 
 Which alerts a deployment enables is its own decision. The dashboards and
 rules use only metrics the components export; a test checks that.
@@ -1001,21 +1076,32 @@ rules use only metrics the components export; a test checks that.
     because a watch without one is refused);
   - its key Secret: get, by name;
   - `endpointslices`: get, list, create, update, delete, deletecollection;
-  - `leases`: get, list, create, update;
+  - `leases`: get, list, create, and update on the member Leases of the
+    gateway's nodes, by name (`<gateway>-member-<node>`), which the Role
+    follows as nodes join and leave; the update rule is left out while the
+    gateway has no node, for the same reason as below;
   - `configmaps`: create, and get and update on the address-state ConfigMaps
     of the gateway's nodes, by name. RBAC cannot limit create by name, and
     an empty name list would allow every name, so the get/update rule is
     left out while the gateway has no node.
 
+  The controller writes the Role before the status that lists a new node,
+  so a joining node's pod, which waits for its node's entry in the status,
+  finds its Lease named in the Role. RBAC cannot limit list or create by
+  name, so the pods still read and create every Lease of their namespace;
+  a gateway in a namespace of its own keeps that reach to its own Leases.
   The pods read no Nodes: their zone and address come from the gateway's
   status (C30). The controller's ClusterRole reads Nodes and the CRDs;
   manages DaemonSets, ServiceAccounts, Roles, RoleBindings, Services,
-  NetworkPolicies and ConfigMaps; creates and reads Secrets; reads, lists
+  NetworkPolicies and ConfigMaps; creates, reads and updates Secrets (the
+  update adopts a restored generated key, see "Keys"); reads, lists
   and deletes EndpointSlices, Leases and the address-state ConfigMaps;
   writes the status of its CRDs; and creates Events. It holds every
   permission of the gateway's Role, because RBAC lets only such a client
   write the Role.
-- Webhook certificates as in cloud-vinyl.
+- Webhook certificates from cert-manager, which the chart requires: by
+  default from a self-signed Issuer the chart creates, or from an existing
+  issuer named in its values.
 
 ### Testing
 
@@ -1036,35 +1122,82 @@ The same three layers as cloud-vinyl, each used for what only it can prove.
   address state, the `DuplicateAddress` and `ZoneLabelMissing` reasons, the
   site diagnosis reasons and peer states, port
   allocation rebuilt from EndpointSlices, the generated
-  NetworkPolicy, slice cleanup after an expired member Lease.
-- **E2E (Chainsaw on kind):** a kind cluster with four gateway nodes labelled
-  as two zones, NodePort with `externalTrafficPolicy: Local`; remote sites
-  as containers on the kind network behind NAT containers, running stock
-  kernel WireGuard and a test server, each peer dialling a node address.
-  Runs once with kube-proxy and once with Cilium. Proves: a site is reachable
-  through its Service; several ports; several peers; isolation; a pod outside
-  `allowedFrom` is refused while an allowed pod gets through (Cilium);
-  changing site B does not interrupt site A; stopping one node keeps sites
-  with peers elsewhere working and stops calls to it within 15 s; stopping
-  both nodes of a zone keeps zone-redundant sites working and flags the
-  others; a restarted gateway pod has its tunnels back within one keepalive
-  interval; a rollout causes no failed calls for multi-server sites. Two
-  stickiness scenarios measure instead of asserting a target: a peer moved
-  live with `wg set … endpoint` (expected: pulled back to its server with
-  a bounded number of endpoint changes) and moved by restarting its
-  interface (expected: settles on the new server with one endpoint
-  change); and 45 s of packet loss between a peer and its server (records
-  how long the tunnel needs after the path heals). Like
-  cloud-vinyl, a small probe binary drives the network checks so Chainsaw
-  only handles Kubernetes state.
+  NetworkPolicy, slice cleanup after an expired member Lease, the key guard.
+- **Chart:** helm-unittest suites for the rendered objects, `helm lint` with
+  the default and the e2e values, and a check that the chart's copies of
+  controller-gen's CRDs, ClusterRole rules and webhooks are up to date.
+- **E2E (Go tests on kind):** the package `e2e/restart` (build tag
+  `restart`), run by `make test-e2e`. A kind cluster with four gateway
+  nodes labelled as two zones, NodePort with `externalTrafficPolicy:
+  Local`, cert-manager, and the controller installed from the Helm chart, so
+  the tests check what users install; remote sites as containers on the
+  kind network behind NAT, running stock kernel WireGuard and a test
+  server, each peer dialling a node address. Runs once with kube-proxy
+  (kindnet) and once with Cilium's production datapath, which the setup
+  script checks. Proves: a site is reachable through its Service; several
+  ports; several peers; isolation; a pod outside `allowedFrom` is refused
+  while an allowed pod gets through; changing site B does not interrupt
+  site A; the site status shows the tunnels and their zones; the drain
+  loses no call; pausing one node keeps sites with peers elsewhere working
+  and stops calls to it within 15 s; a restarted gateway pod has its
+  tunnels back within one keepalive interval, and without the takeover it
+  does not; a container that restarts in place never leaves two slices for
+  its pod; two slices that name one pod lose no call.
+- **E2E (Chainsaw on kind), plan 4c:** stopping both nodes of a zone keeps
+  zone-redundant sites working and flags the others; a rollout causes no
+  failed calls for multi-server sites. Two stickiness scenarios measure
+  instead of asserting a target: a peer moved live with `wg set …
+  endpoint` (expected: pulled back to its server with a bounded number of
+  endpoint changes) and moved by restarting its interface (expected:
+  settles on the new server with one endpoint change); and 45 s of packet
+  loss between a peer and its server (records how long the tunnel needs
+  after the path heals). Like cloud-vinyl, a small probe binary drives the
+  network checks so Chainsaw only handles Kubernetes state.
 
 ### Packaging and project
 
-Helm chart `charts/cloud-dialin` (CRDs, controller, webhook, RBAC, optional
-PodMonitor, PrometheusRule and Grafana dashboards); images
-`ghcr.io/bluedynamics/cloud-dialin-controller` and
-`ghcr.io/bluedynamics/cloud-dialin-gateway`; goreleaser; CI on GitHub Actions
-(lint, unit, envtest, E2E). Documentation in Sphinx following the Plone
+**Helm chart** `charts/cloud-dialin`: the CRDs in `crds/`, which Helm
+installs at the first install only, so an upgrade applies them with
+`kubectl apply --server-side` first; the controller Deployment, its webhook
+and metrics Services, RBAC, and the optional PodMonitor, ServiceMonitor,
+PrometheusRule and Grafana dashboards. The ClusterRole's rules and the
+webhook configuration come from controller-gen's files, which `make
+manifests` copies into the chart, so the escalation check and the webhooks'
+match conditions cannot drift; `config/` keeps only those generated files,
+and there are no kustomize overlays. Two controller replicas by default,
+spread over nodes (`kubernetes.io/hostname`, `DoNotSchedule`, honouring
+node taints), with a PodDisruptionBudget of `minAvailable: 1`;
+`spreadOverZones: true` adds a preference for spreading over
+`topology.kubernetes.io/zone`, for clusters that have zones. cert-manager
+is a required dependency, which the chart does not install: it requests
+the webhook certificate from a self-signed Issuer or from an existing
+issuer. Kubernetes 1.31 or later.
+
+**Images** `ghcr.io/bluedynamics/cloud-dialin-controller` and
+`ghcr.io/bluedynamics/cloud-dialin-gateway`, from
+`gcr.io/distroless/static:nonroot`, for `linux/amd64` and `linux/arm64`:
+the Dockerfiles cross-compile in a builder stage on the build machine's
+platform, so one buildx job builds both without emulation. A release tags
+them with the version without `v`; `latest` moves only with a final
+release. **goreleaser** builds the release binaries
+`cloud-dialin-controller` and `cloud-dialin-gateway`, the archives, the
+checksums, the changelog and the GitHub release.
+
+**CI on GitHub Actions:** on every push to `main` and every pull request,
+lint (Go, the e2e code and the workflows), unit and envtest tests, the
+generated files, the chart's lint and unit tests, `make test-slow`, `make
+test-capacity` and `goreleaser check`. The kind e2e on kindnet runs on
+pushes to `main` that touch code, the chart, the e2e tests or the Makefile,
+on a pull request with the label `e2e`, weekly and on demand; on Cilium's
+production datapath weekly, on a pull request with the label `e2e-cilium`,
+on demand and before every release. A tag `v*` runs the release workflow:
+CI and the e2e on both CNIs, and only when both pass the images, goreleaser
+and the chart, pushed to `oci://ghcr.io/bluedynamics/charts` with its
+version and appVersion from the tag. Tools come from the Makefile's pinned
+targets, not from setup actions, so CI runs what a person runs; actions are
+pinned by commit; no secret beyond `GITHUB_TOKEN`.
+
+**Documentation** in Sphinx following the Plone
 documentation style (Diátaxis: a tutorial that connects one `wg-quick` site, how-tos for
 spreading peers over zones, for moving a peer to another server, for
 monitoring sites with the shipped alerts and dashboards, for fixed
@@ -1075,9 +1208,9 @@ model and of the gateway data plane). The data-plane explanation (one
 wireguard-go device with a gVisor netstack per pod, the path of a call,
 why isolation holds, reconfiguration, trade-offs) exists as a draft in
 [docs/sources/explanation/gateway-data-plane.md](../../sources/explanation/gateway-data-plane.md);
-the docs work during implementation checks it against the code. A
-second explanation, "How calls find a gateway pod", is written during
-implementation for readers new to selector-less Services: what a Service
+plan 4b, the documentation plan, checks it against the code. A
+second explanation, "How calls find a gateway pod", is written in plan 4b
+for readers new to selector-less Services: what a Service
 and its EndpointSlices are, the usual case with a selector against a
 Service without one, the fields of a slice (`kubernetes.io/service-name`,
 `managed-by`, ports matched by name, `ready`, node and zone), why the
@@ -1122,6 +1255,35 @@ why write access to slices is a sensitive permission (CVE-2021-25740).
 - The existing redundancy model is deliberate and stays.
 - Open source under the bluedynamics GitHub organisation; MIT, Apache or BSD;
   conventions of cloud-vinyl; documentation following plone-doc-style.
+- On 2026-12-17, for plan 4 and from the review of
+  [plan 4a](../plans/2026-12-17-p4a-ship.md#decided-by-the-maintainer-on-2026-12-17):
+  - Plan 4 is split into 4a (ship: the last plan 3 items, the chart, the
+    images, goreleaser and CI) and 4b (the Sphinx documentation); the
+    Chainsaw suite of "Testing" becomes plan 4c, after 4a.
+  - A re-added peer gets no takeover-style initiation: "never start a
+    handshake" keeps its single exception, the restart takeover. Deleting a
+    site and creating it again interrupts its peers for up to about 2
+    minutes; the documentation says to edit sites in place.
+  - The name limits stay: a gateway name is a DNS-1035 label of at most 53
+    characters, a site name a DNS-1123 label of at most 63 characters, and
+    a DNS-1035 label when `spec.service.name` is empty.
+  - The key guard (see [Keys](#keys)), with the key Secret's owner
+    reference kept, so deleting a gateway deletes its key; it also refuses
+    a generated Secret whose key does not match `status.publicKey`. The
+    documentation says to back up `<gateway>-key` or to use
+    `privateKeySecretRef`, and explains the guard well.
+  - The window in which a dead member's slice delete could remove a new
+    start's slice is closed by the start's identity in the slice name;
+    per-object deletes with preconditions were rejected.
+  - Controller replicas: two by default, spread over nodes; spreading over
+    zones is an option for clusters that have zones, since many have only
+    one.
+  - cert-manager is a required dependency of the chart.
+  - CI: the kind e2e on kindnet runs on pushes to `main`; in pull requests
+    only on request, because one run takes long. Cilium's production
+    datapath runs weekly, on request and before every release.
+  - The repository goes public before the first CI run on GitHub, without
+    announcement; the packages on ghcr.io are public too.
 
 ## Calls made by Claude (please check)
 
@@ -1211,7 +1373,8 @@ why write access to slices is a sensitive permission (CVE-2021-25740).
   - C12: an EndpointSlice is named `<serviceName>.<node>`; its zone comes
     from the node label named by `--zone-label`; the owner reference
     follows with plan 3. In plan 3 the zone comes from the gateway's status
-    (C30), and the owner reference is set (C34).
+    (C30), and the owner reference is set (C34). In plan 4a the name
+    carries the start's identity instead of the node (C45).
   - C13: "recovered" in the restart takeover means a completed handshake
     after the pod's start, not a successful TCP probe, so a site whose
     service is down does not delay readiness.
@@ -1245,6 +1408,7 @@ why write access to slices is a sensitive permission (CVE-2021-25740).
     (R12): `DeleteCollection` deletes by name without a UID check, so in
     a window of about 250 ms a new pod's slice of the same name can be
     lost; it comes back at the next full read, at most 5 minutes later.
+    Plan 4a closes that rest with the identity in the slice name (C45).
   - C21: a pod is ready only after the takeover and one complete slice
     sync. The address-state saves start at the takeover's end, not at
     readiness (R16), because their purpose is not to overwrite the
@@ -1282,7 +1446,8 @@ why write access to slices is a sensitive permission (CVE-2021-25740).
   - C29: gateway settings are flags in the DaemonSet, the public key a
     pod-template annotation; the pod reads its key once. A key with a
     trailing newline is accepted (R46). A deleted generated key Secret is
-    regenerated with a new key (R32).
+    regenerated with a new key (R32); plan 4a replaces that with the key
+    guard (C47).
   - C30: the pod takes its address, zone and `duplicateAddress` from the
     gateway's status and drains when they change. The address counts only
     with `--state-key=address` (R45, deviates from C30's wording, follows
@@ -1291,7 +1456,9 @@ why write access to slices is a sensitive permission (CVE-2021-25740).
     order, kept across range changes; `PortRangeExhausted` when none is
     free. A site that loses its acceptance keeps its allocation and
     Service (R33). A changed `spec.service.name` deletes the old Service
-    only if this site owns it (R34).
+    only if this site owns it (R34); since plan 4a only once neither the
+    site's spec nor its status names it, so the old Service stays until the
+    new one exists, also through a rejected rename (C48).
   - C32: the gateway's DaemonSet, ServiceAccount, Role and RoleBinding are
     named `<gateway>-gateway`.
   - C33: gateway `Ready` needs a ready key and a live member; `Degraded`
@@ -1300,7 +1467,10 @@ why write access to slices is a sensitive permission (CVE-2021-25740).
   - C34: the controller deletes expired Leases and address-state
     ConfigMaps of nodes that left the gateway, and every 60 s the slices
     whose node label names no gateway node (R37); the pods set owner
-    references on Leases, state ConfigMaps and slices.
+    references on Leases, state ConfigMaps and slices. Deviation (R38):
+    the controller's member observer takes the time from its caller
+    (`Observe(now, leases)`), who reads the clock before it lists the
+    Leases, and its per-gateway workers start and stop from a 1 s poll.
   - C35: webhook certificates come from cert-manager, installed in the e2e
     cluster by a script in the style of `install-cilium.sh` (R50).
   - C36: the e2e control case without the takeover scales the controller
@@ -1313,6 +1483,103 @@ why write access to slices is a sensitive permission (CVE-2021-25740).
     3 s (R51). A re-added peer's recovery is bounded by the remote's rekey,
     150 s (R52). The node-outage test waits for the caller's data plane
     before it counts the calls (R55).
+- The shipping calls, C40 to C57 of
+  [plan 4a](../plans/2026-12-17-p4a-ship.md#calls-made-while-planning-please-check),
+  with the rulings that refined them while it was built (R numbers as in
+  [the results](../milestones/2026-12-m4a-ship.md#rulings)):
+  - C40: plan 4a first closed the site-update filter (plan 3's item 44),
+    then pinned and fixed the member observer's timers, named the slices by
+    the start, added the key guard and closed the small carry-over items;
+    then it built the chart, moved the e2e tests onto it, and added the
+    images, goreleaser and CI.
+  - C41: a site update notifies the pods' informers, and passes the
+    controller's site watch, only when the site's generation, its
+    `Accepted` status, `status.serviceName` or `status.ports` as (name,
+    gateway port) pairs changed; a test ties this to what `Translate`
+    reads. A deleting site notifies but stays served until it is gone,
+    because `Translate` does not read `deletionTimestamp` (R67). Gateway
+    updates still notify at every write.
+  - C42: a status patch that meets a conflict is logged at V(1) and tried
+    again after 1 s, by the sites and the gateway reconciler.
+  - C43: during 30 s of status-only patches at 8 per second over 500
+    sites, no notification; a served change within 2 s; one `Translate`
+    of 500 sites under 100 ms and 16 MiB (`make test-capacity`). The
+    capacity test starts its own envtest (R69).
+  - C44: after a failed sweep the next one waits 5 s, doubling up to 60 s;
+    a successful sweep resets it. A dead member's slice delete still
+    retries at every pass; its log says Info at the first delete and at
+    the first success after a failure, V(1) otherwise. The sweep decides
+    on the ConfigMaps it listed, without reading each again.
+  - C45: a slice is named `<serviceName>.<identity>`, so two starts of a
+    pod never share a slice name and a `DeleteCollection` that listed one
+    start's slices cannot delete the next start's; this closes R12's rest.
+    Deletes stay one `DeleteCollection` each; slices with the old names go
+    by their labels, without migration code. Per-object deletes with
+    preconditions were rejected (the maintainer).
+  - C46: the e2e tests `TestContainerRestartInPlace` (a killed container
+    never leaves two slices for its pod; the slice changes its name) and
+    `TestTwoSlicesForOnePod` (a copied slice loses no call), on both
+    CNIs. Deviation (R72): on Cilium, deleting one of two slices that name
+    one pod drops that pod's backend until its remaining slice changes, so
+    the test records the share of calls there instead of asserting it;
+    the code never leaves such a pair, because a start deletes its node's
+    slices before it writes.
+  - C47: the key guard (see [Keys](#keys)): `status.publicKey` is the
+    memory that a generated key existed; a missing, foreign or changed
+    `<gateway>-key` sets `KeyReady=False` with `GeneratedKeyMissing`,
+    `SecretNotOwned` or `GeneratedKeyChanged` and is never replaced; a
+    Secret without a controller is adopted; the owner reference stays.
+    The guard reacts at the gateway's next reconcile, because Secrets are
+    not watched (R73), and applies only while the pods use the generated
+    Secret, so removing `privateKeySecretRef` switches back to it (R74).
+  - C48: a site's Service is deleted only when neither the site's spec nor
+    its status names it; the status names the new Service only after it is
+    applied.
+  - C49: the webhooks and their match conditions skip a deleting object
+    only when its spec is unchanged.
+  - C50: the pod's Role updates only the member Leases of the gateway's
+    nodes, by name, and has no update rule while the gateway has no node;
+    the controller writes the Role before the status lists a new node.
+  - C51: the gateway binary checks `--probe-interval` (at least 1 s) and
+    `--probe-timeout` (positive and below the interval), and parses its
+    flags with `ContinueOnError`; `--help` still exits 0 and a bad flag 2
+    (R75), and the 1 s floor is repeated in `cmd/gateway` instead of
+    exported from `internal/validate` (R76).
+  - C52: the e2e tests install the Helm chart, and the kustomize overlays
+    are gone; controller-gen's outputs stay in `config/` and `make
+    manifests` copies them into the chart. Before the overlays went, the
+    chart was compared with them: only names, labels and selectors differ,
+    and the chart declares the metrics port.
+  - C53: the chart: two controller replicas spread over nodes, zones with
+    `spreadOverZones`, a PodDisruptionBudget with more than one replica;
+    webhook certificates from cert-manager only, a cluster prerequisite
+    that the chart does not install (R78), with an optional `issuerRef`
+    and otherwise a self-signed Issuer in the certificate template (R79);
+    CRDs in `crds/`; the ClusterRole's rules and the webhooks through
+    `.Files.Get` from controller-gen's copied files; `kubeVersion:
+    ">=1.31.0-0"`; `version` and `appVersion` placeholders that the release
+    sets (R80).
+  - C54: monitoring as shipped (see [Monitoring](#monitoring)): a
+    PodMonitor, a ServiceMonitor for the controller's HTTPS metrics, the
+    availability rules over a 5-minute average, four alerts each with its
+    own switch, "site down" per site and reason, and the two dashboards,
+    one ConfigMap each (R81), checked for JSON validity and metric names
+    but not rendered in Grafana (R82); no zone per peer.
+  - C55: the Dockerfiles cross-compile in a `FROM --platform=$BUILDPLATFORM`
+    builder stage, so one buildx job builds `linux/amd64` and `linux/arm64`
+    of both images; goreleaser builds the binaries, archives, changelog and
+    GitHub release; image tags are the version without `v`, `latest` only
+    with a final release.
+  - C56: which CI runs where and when, as in "Packaging and project";
+    tools come from the Makefile's pinned targets, also the Helm that
+    installs Cilium in the e2e cluster; the workflows are checked locally
+    with actionlint until their first run on GitHub, which is the
+    maintainer's (R83).
+  - C57: a tag `v*` runs the release workflow, which calls CI and the e2e
+    on both CNIs and only then pushes the images, runs goreleaser and
+    pushes the chart to `oci://ghcr.io/bluedynamics/charts` with `version`
+    and `appVersion` from the tag, set by `helm package`, so `Chart.yaml`
+    keeps its placeholders. Pushing the tag is the maintainer's.
 
 ## Left to the builder
 
@@ -1408,7 +1675,7 @@ fields.
      Drawbacks: pods initiate again, which needs the first fix to rule out
      a handshake war, and adds states to the most delicate part.
 
-   Decide with data from the stickiness E2E scenarios and the
+   Decide with data from the stickiness E2E scenarios (plan 4c) and the
    `dialin_peer_endpoint_changes_total` and `dialin_peer_released_total`
    metrics.
 
