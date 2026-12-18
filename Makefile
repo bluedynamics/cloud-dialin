@@ -103,6 +103,10 @@ lint-e2e: golangci-lint ## Vet and lint the e2e packages with their build tags.
 lint-fix: golangci-lint ## Run golangci-lint linter and perform fixes
 	"$(GOLANGCI_LINT)" run --fix
 
+.PHONY: lint-workflows
+lint-workflows: actionlint ## Lint the GitHub Actions workflows (and their run blocks with shellcheck, when installed).
+	"$(ACTIONLINT)"
+
 .PHONY: lint-config
 lint-config: golangci-lint ## Verify golangci-lint linter configuration
 	"$(GOLANGCI_LINT)" config verify
@@ -112,7 +116,7 @@ lint-config: golangci-lint ## Verify golangci-lint linter configuration
 # Only one kind cluster should exist at a time: this host has
 # fs.inotify.max_user_instances=256, which several clusters exhaust.
 CNI ?= kindnet
-KIND ?= kind
+KIND ?= $(LOCALBIN)/kind
 KIND_CLUSTER = cloud-dialin-$(CNI)
 KIND_NODE_IMAGE = kindest/node:v1.36.1
 CILIUM_VERSION = 1.20.2
@@ -126,7 +130,7 @@ e2e-remote-image: ## Build the NAT'd remote image used by the e2e tests.
 	$(CONTAINER_TOOL) build -t $(REMOTE_IMG) e2e/remote
 
 .PHONY: e2e-cluster
-e2e-cluster: ## Create the kind cluster for CNI=kindnet|cilium, install cert-manager and load the local images.
+e2e-cluster: kind ## Create the kind cluster for CNI=kindnet|cilium, install cert-manager and load the local images.
 	$(KIND) create cluster --name $(KIND_CLUSTER) --image $(KIND_NODE_IMAGE) --config e2e/setup/kind-$(CNI).yaml
 	if [ "$(CNI)" = cilium ]; then CILIUM_VERSION=$(CILIUM_VERSION) e2e/setup/install-cilium.sh $(KIND_CLUSTER); fi
 	CERT_MANAGER_VERSION=$(CERT_MANAGER_VERSION) e2e/setup/install-cert-manager.sh $(KIND_CLUSTER)
@@ -137,7 +141,7 @@ e2e-cluster: ## Create the kind cluster for CNI=kindnet|cilium, install cert-man
 	done
 
 .PHONY: pregate
-pregate: ## Run the restart-recovery pre-gate with the spike gateway in the CNI=kindnet|cilium cluster.
+pregate: kind ## Run the restart-recovery pre-gate with the spike gateway in the CNI=kindnet|cilium cluster.
 	$(CONTAINER_TOOL) build -f e2e/pregate/Dockerfile -t $(PREGATE_IMG) .
 	$(KIND) load docker-image $(PREGATE_IMG) --name $(KIND_CLUSTER)
 	PREGATE_IMG=$(PREGATE_IMG) REMOTE_IMG=$(REMOTE_IMG) e2e/pregate/run.sh $(KIND_CLUSTER)
@@ -159,27 +163,27 @@ define e2e-go-test
 endef
 
 .PHONY: test-restart
-test-restart: lint-e2e docker-build docker-build-gateway e2e-remote-image ## Run the gateway restart-recovery tests in the CNI=kindnet|cilium cluster.
+test-restart: kind lint-e2e docker-build docker-build-gateway e2e-remote-image ## Run the gateway restart-recovery tests in the CNI=kindnet|cilium cluster.
 	$(call e2e-go-test,$(E2E_RESTART_TESTS),40m)
 
 .PHONY: test-dataplane
-test-dataplane: lint-e2e docker-build docker-build-gateway e2e-remote-image ## Run the data-plane tests (Service, isolation, drain, node outage) in the CNI=kindnet|cilium cluster.
+test-dataplane: kind lint-e2e docker-build docker-build-gateway e2e-remote-image ## Run the data-plane tests (Service, isolation, drain, node outage) in the CNI=kindnet|cilium cluster.
 	$(call e2e-go-test,$(E2E_DATAPLANE_TESTS),30m)
 
 .PHONY: test-controller
-test-controller: lint-e2e docker-build docker-build-gateway e2e-remote-image ## Run the controller tests (live site changes, allowed callers, site status) in the CNI=kindnet|cilium cluster.
+test-controller: kind lint-e2e docker-build docker-build-gateway e2e-remote-image ## Run the controller tests (live site changes, allowed callers, site status) in the CNI=kindnet|cilium cluster.
 	$(call e2e-go-test,$(E2E_CONTROLLER_TESTS),30m)
 
 .PHONY: test-slices
-test-slices: lint-e2e docker-build docker-build-gateway e2e-remote-image ## Run the slice tests (container restart in place, two slices for one pod) in the CNI=kindnet|cilium cluster.
+test-slices: kind lint-e2e docker-build docker-build-gateway e2e-remote-image ## Run the slice tests (container restart in place, two slices for one pod) in the CNI=kindnet|cilium cluster.
 	$(call e2e-go-test,$(E2E_SLICE_TESTS),20m)
 
 .PHONY: test-e2e
-test-e2e: lint-e2e docker-build docker-build-gateway e2e-remote-image ## Run the restart-recovery, the data-plane, the controller and the slice tests in the CNI=kindnet|cilium cluster.
+test-e2e: kind lint-e2e docker-build docker-build-gateway e2e-remote-image ## Run the restart-recovery, the data-plane, the controller and the slice tests in the CNI=kindnet|cilium cluster.
 	$(call e2e-go-test,$(E2E_RESTART_TESTS)|$(E2E_DATAPLANE_TESTS)|$(E2E_CONTROLLER_TESTS)|$(E2E_SLICE_TESTS),80m)
 
 .PHONY: e2e-cluster-delete
-e2e-cluster-delete: ## Delete the kind cluster for CNI=kindnet|cilium.
+e2e-cluster-delete: kind ## Delete the kind cluster for CNI=kindnet|cilium.
 	$(KIND) delete cluster --name $(KIND_CLUSTER)
 
 ##@ Build
@@ -267,6 +271,7 @@ ENVTEST ?= $(LOCALBIN)/setup-envtest
 GOLANGCI_LINT = $(LOCALBIN)/golangci-lint
 HELM ?= $(LOCALBIN)/helm
 GORELEASER ?= $(LOCALBIN)/goreleaser
+ACTIONLINT ?= $(LOCALBIN)/actionlint
 # := and a name of our own: an exported HELM_PLUGINS must never point the
 # helm-plugins recipe (which wipes this directory) outside bin/.
 HELM_PLUGINS_DIR := $(LOCALBIN)/helm-plugins
@@ -275,6 +280,8 @@ HELM_PLUGINS_DIR := $(LOCALBIN)/helm-plugins
 CONTROLLER_TOOLS_VERSION ?= v0.23.0
 HELM_VERSION ?= v4.3.3
 GORELEASER_VERSION ?= v2.20.6
+KIND_VERSION ?= v0.32.0
+ACTIONLINT_VERSION ?= v1.7.12
 HELM_UNITTEST_VERSION ?= v1.3.0
 
 #ENVTEST_VERSION is the controller-runtime version to use for setup-envtest, derived from go.mod
@@ -292,6 +299,16 @@ GOLANGCI_LINT_VERSION ?= v2.16.0
 helm: $(HELM) ## Download helm locally if necessary.
 $(HELM): $(LOCALBIN)
 	$(call go-install-tool,$(HELM),helm.sh/helm/v4/cmd/helm,$(HELM_VERSION))
+
+.PHONY: kind
+kind: $(KIND) ## Download kind locally if necessary.
+$(KIND): | $(LOCALBIN)
+	$(call go-install-tool,$(KIND),sigs.k8s.io/kind,$(KIND_VERSION))
+
+.PHONY: actionlint
+actionlint: $(ACTIONLINT) ## Download actionlint locally if necessary.
+$(ACTIONLINT): | $(LOCALBIN)
+	$(call go-install-tool,$(ACTIONLINT),github.com/rhysd/actionlint/cmd/actionlint,$(ACTIONLINT_VERSION))
 
 .PHONY: goreleaser
 goreleaser: $(GORELEASER) ## Download goreleaser locally if necessary.
