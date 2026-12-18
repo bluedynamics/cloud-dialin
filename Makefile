@@ -63,7 +63,7 @@ helm-lint: helm ## Lint the Helm chart with its default values and with the e2e 
 
 .PHONY: helm-unittest
 helm-unittest: helm helm-plugins ## Run the Helm chart's unit tests.
-	HELM_PLUGINS="$(HELM_PLUGINS)" "$(HELM)" unittest charts/cloud-dialin
+	HELM_PLUGINS="$(HELM_PLUGINS_DIR)" "$(HELM)" unittest charts/cloud-dialin
 
 .PHONY: generate
 generate: controller-gen ## Generate code containing DeepCopy, DeepCopyInto, and DeepCopyObject method implementations.
@@ -284,7 +284,9 @@ CONTROLLER_GEN ?= $(LOCALBIN)/controller-gen
 ENVTEST ?= $(LOCALBIN)/setup-envtest
 GOLANGCI_LINT = $(LOCALBIN)/golangci-lint
 HELM ?= $(LOCALBIN)/helm
-HELM_PLUGINS ?= $(LOCALBIN)/helm-plugins
+# := and a name of our own: an exported HELM_PLUGINS must never point the
+# helm-plugins recipe (which wipes this directory) outside bin/.
+HELM_PLUGINS_DIR := $(LOCALBIN)/helm-plugins
 
 ## Tool Versions
 KUSTOMIZE_VERSION ?= v5.8.3
@@ -318,9 +320,9 @@ $(HELM): $(LOCALBIN)
 .PHONY: helm-plugins
 helm-plugins: $(LOCALBIN)/.helm-unittest-$(HELM_UNITTEST_VERSION) ## Install the helm-unittest plugin into bin/ if necessary.
 $(LOCALBIN)/.helm-unittest-$(HELM_UNITTEST_VERSION): $(HELM)
-	rm -rf "$(HELM_PLUGINS)"
-	mkdir -p "$(HELM_PLUGINS)"
-	HELM_PLUGINS="$(HELM_PLUGINS)" "$(HELM)" plugin install https://github.com/helm-unittest/helm-unittest.git --version $(HELM_UNITTEST_VERSION) --verify=false
+	rm -rf "$(HELM_PLUGINS_DIR)"
+	mkdir -p "$(HELM_PLUGINS_DIR)"
+	HELM_PLUGINS="$(HELM_PLUGINS_DIR)" "$(HELM)" plugin install https://github.com/helm-unittest/helm-unittest.git --version $(HELM_UNITTEST_VERSION) --verify=false
 	touch "$@"
 
 .PHONY: controller-gen
