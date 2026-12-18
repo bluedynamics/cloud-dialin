@@ -2,6 +2,8 @@ module github.com/bluedynamics/cloud-dialin
 
 go 1.27.0
 
+toolchain go1.27.4
+
 require (
 	github.com/go-logr/logr v1.4.3
 	github.com/prometheus/client_golang v1.24.0
