@@ -1167,7 +1167,8 @@ manifests` copies into the chart, so the escalation check and the webhooks'
 match conditions cannot drift; `config/` keeps only those generated files,
 and there are no kustomize overlays. Two controller replicas by default,
 spread over nodes (`kubernetes.io/hostname`, `DoNotSchedule`, honouring
-node taints), with a PodDisruptionBudget of `minAvailable: 1`;
+node taints), with a PodDisruptionBudget of `minAvailable: 1` that lets a
+replica that is not ready be evicted, so it never blocks a drain;
 `spreadOverZones: true` adds a preference for spreading over
 `topology.kubernetes.io/zone`, for clusters that have zones. cert-manager
 is a required dependency, which the chart does not install: it requests

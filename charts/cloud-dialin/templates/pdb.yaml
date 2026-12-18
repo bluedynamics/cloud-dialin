@@ -8,6 +8,9 @@ metadata:
     {{- include "cloud-dialin.labels" . | nindent 4 }}
 spec:
   minAvailable: {{ .Values.podDisruptionBudget.minAvailable }}
+  # A replica that is not ready protects nothing; without this a crash-looping
+  # replica blocks every drain of its node.
+  unhealthyPodEvictionPolicy: AlwaysAllow
   selector:
     matchLabels:
       {{- include "cloud-dialin.selectorLabels" . | nindent 6 }}
