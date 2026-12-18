@@ -311,13 +311,6 @@ None changes what the gateway does for a caller or a remote unless it says so.
 52. **The `GORELEASER_PREVIOUS_TAG` comment sits in the computing step**, not at the `env` line (Task 18).
     `.github/workflows/release.yml`, job `goreleaser`.
 
-### Found by the results run (Task 19)
-
-53. **The kill test does not wait for the address state before the kill** (Task 19; flagged for the final review, because it can fail the e2e gate).
-    `e2e/restart/slices_test.go`, `TestContainerRestartInPlace`: it kills worker-1's container right after the setup's ProbeOK and the check of the site's slices.
-    When the kill comes before the pod's next 5 s save of its peer set (C14), the new start finds no listed peer, holds remote A again only at the remote's rekey (about 120 s), and the 60 s bound fails; this happened in the first Cilium run of the [results](../milestones/2026-12-m4a-ship.md#the-failed-kill-test-on-cilium), and the rerun passed.
-    Proposed fix: wait with `waitHandshakeYoungerThan` and `waitAddressStateListsPeer` before the kill, as `TestRestartRecovery` does in `e2e/restart/restart_test.go`.
-
 ## Deferred findings that a later task of plan 4a closed
 
 Listed for completeness; nothing is left of them.
@@ -329,3 +322,4 @@ Listed for completeness; nothing is left of them.
 - Task 11, no test pinned `parseConfig`'s error classes: `TestParseConfigErrorClasses` in `cmd/gateway/main_test.go` (Task 12).
 - Task 13, `values.schema.json` without a `global` property broke the chart as a subchart: `"global": {"type": "object"}` (Task 14).
 - Task 17, `install-cilium.sh` called `helm` from the PATH instead of the Makefile's pinned Helm: the script runs `HELM`, which `make e2e-cluster` sets to `bin/helm` (e4d11bd, Task 19).
+- Task 19, deferred finding 53: `TestContainerRestartInPlace` killed worker-1's container right after the setup's ProbeOK, so a kill before the pod's next 5 s save of its address state (C14) left the new start nothing to take over, and the first Cilium run of the [results](../milestones/2026-12-m4a-ship.md#the-failed-kill-test-on-cilium) failed the 60 s bound: the test waits with `waitHandshakeYoungerThan` and `waitAddressStateListsPeer` before the kill, as `TestRestartRecovery` does (605c326, Task 19's fix round), and the slice tests passed on both CNIs after it.
