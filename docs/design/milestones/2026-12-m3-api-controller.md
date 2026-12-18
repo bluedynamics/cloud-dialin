@@ -13,7 +13,7 @@ On 9b7b742 ran: all nine e2e tests on Cilium, the four data-plane tests on kindn
 R56 fixed the `test-slow` target in cc6d0c9, a Makefile change only; `make test-slow` ran on cc6d0c9.
 The final review's fix wave, 0d385bc to cdb5ca0, changes product code; on cdb5ca0 ran all nine e2e tests on kindnet, the capacity check and the gates (see [The final review's fix wave](#the-final-reviews-fix-wave)).
 
-The logs are in `.superpowers/sdd/2026-12-11-p3-api-controller/`, which stays local:
+The logs stay in the maintainer's local workspace:
 
 - `task-19-e2e-run2.log`: the kindnet run of all nine tests on 12ae5a1;
 - `task-20-e2e-cilium.log` and `task-20-cilium-datapath.log`: the first Cilium run and the agents' status lines;

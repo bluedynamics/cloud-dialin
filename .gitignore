@@ -29,6 +29,5 @@ go.work
 # Kubeconfig might contain secrets
 *.kubeconfig
 
-# Local working directories: agent work notes and git worktrees
-.superpowers/
+# Local git worktrees
 .worktrees/

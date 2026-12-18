@@ -114,8 +114,7 @@ These would make it a failure even if it technically works:
 - **Fixed gateway server addresses.** Gateway pods run on a fixed set of
   servers, each with its own public address. Providing the addresses is the
   platform's job: dedicated servers with their own addresses, or cloud instances with
-  a static address attached at boot (an Elastic IP on AWS, a static external
-  IP on Google Cloud, a public IP resource on Azure). Where an instance can
+  a static address attached at boot. Where an instance can
   be replaced, the platform attaches the address to the replacement.
 - **WireGuard timers on a stock client** (verified in the spike): keepalive
   packets do not make the client start a new handshake; after the session
@@ -136,11 +135,10 @@ These would make it a failure even if it technically works:
   server only with new session keys, that is, by restarting its WireGuard
   interface. A live endpoint change (`wg set … endpoint`) keeps the old
   keys, and the old pod's next probe pulls the remote back.
-- **Conventions of [cloud-vinyl](https://github.com/bluedynamics/cloud-vinyl)**:
+- **Conventions:**
   kubebuilder v4, domain `bluedynamics.eu`, Go 1.27, testify, envtest,
   Chainsaw E2E on kind, goreleaser, Helm chart in `charts/`, golangci-lint,
-  GitHub Actions, Sphinx docs following the Plone documentation style
-  (plone-doc-style skill, Diátaxis, Vale).
+  GitHub Actions, Sphinx docs (Diátaxis, Vale).
 - **License:** Apache-2.0.
 
 ## Approaches
@@ -180,8 +178,8 @@ testable, which is the point of the rewrite.
 
 - **Active/standby per gateway with a floating address.** Rejected: the
   addresses cannot move between servers, a stock client stays on the address
-  it resolved, and on Hetzner moving an address across regions takes
-  90–110 s. It also puts all load on one pod.
+  it resolved, and moving an address across regions took 90–110 s where
+  measured. It also puts all load on one pod.
 - **Every site dials two gateways (two `[Peer]` sections).** Rejected: it
   rebuilds the site-side redundancy the existing model already has through
   several replicas, and forces every client config to change.
@@ -276,12 +274,12 @@ Two components:
   plane. Runs WireGuard, the proxies and probes, writes its own
   EndpointSlices, its member Lease and its address state, and exports metrics.
 
-Two images, as in cloud-vinyl (one Dockerfile per binary).
+Two images, one Dockerfile per binary.
 
 ### API
 
 Group `dialin.bluedynamics.eu`, version `v1alpha1`, both kinds namespaced.
-The kinds carry the `Dialin` prefix (as cloud-vinyl uses `VinylCache`)
+The kinds carry the `Dialin` prefix
 because Gateway API's `Gateway` kind is commonly installed and `kubectl get
 gateway` would become ambiguous.
 
@@ -325,9 +323,9 @@ spec:
 status:
   publicKey: "base64…"
   endpoints:                       # one per gateway server
-    - node: fsn1-1
+    - node: server-1
       address: "203.0.113.11:31820"
-      zone: fsn1                   # the node's zoneLabel value
+      zone: zone-a                 # the node's zoneLabel value
       ready: true
       duplicateAddress: false      # true when another node of the gateway has the same address
   sites: 120
@@ -370,8 +368,8 @@ status:
     - publicKey: "base64…"
       address: 10.33.0.5
       state: Connected             # Connected | ServerDown | NoHandshake, see Diagnosis
-      node: fsn1-1                 # gateway server holding the peer, or that last held it
-      zone: fsn1
+      node: server-1               # gateway server holding the peer, or that last held it
+      zone: zone-a
       lastHandshake: "…"
   readyPeers: 2
   zones: 2                         # distinct zones of the connected peers
@@ -756,7 +754,7 @@ also has its `site`, whether the pod `held` it, and its `ports`: per port
 name, whether the port passes through this pod. A peer the pod still keeps
 for its takeover but does not hold is saved with `held` false. A remote
 dials an address, not a node, so the state belongs to the address:
-when the platform moves an address to another machine (an Elastic IP
+when the platform moves an address to another machine (a static address
 attached to a replacement instance or a spare, a failover IP), the pod
 there finds the state of the tunnels it now receives. With
 `service.type: LoadBalancer` all pods share the load balancer's address,
@@ -841,8 +839,7 @@ the WireGuard device; readiness as described under restart takeover.
   pod it dialled. `publishNotReadyAddresses` lets the remote's datagrams
   reach a pod while its restart takeover still holds it unready; without
   it the takeover could never see them, and no other pod could take them
-  anyway. With `LoadBalancer` (for example an
-  AWS Network Load Balancer) the load balancer picks the pod instead: a
+  anyway. With `LoadBalancer` the load balancer picks the pod instead: a
   remote no longer chooses its server, so its peers cannot be spread over
   zones on purpose, and when a target dies its tunnels are expected to
   recover only on the remote's own timers (up to 3 minutes). Fixed node
@@ -888,10 +885,10 @@ node label named in `spec.zoneLabel`, by default
 `topology.kubernetes.io/zone`, the Kubernetes convention. What that label
 holds depends on the platform:
 
-- On AWS, Google Cloud and Azure it is the availability zone, the failure
-  domain inside the cluster's cloud region.
-- On Hetzner Cloud nodes it is the datacenter (`fsn1-dc14`) while the region
-  label holds the location (`fsn1`), so a gateway on such nodes sets
+- On most cloud providers it is the availability zone, the failure domain
+  inside the cluster's cloud region.
+- On some providers it is a datacenter while the region label holds the
+  location, so a gateway on such nodes sets
   `zoneLabel: topology.kubernetes.io/region` to spread over locations.
 - Dedicated servers carry whatever labels the cluster setup gives them;
   check the nodes.
@@ -1109,7 +1106,7 @@ rules use only metrics the components export; a test checks that.
 
 ### Testing
 
-The same three layers as cloud-vinyl, each used for what only it can prove.
+Three layers, each used for what only it can prove.
 
 - **Unit (Go):** two `wireguard-go` devices talking over an in-memory bind in
   one test process. Covers proxying and peer selection; isolation (peer →
@@ -1155,8 +1152,8 @@ The same three layers as cloud-vinyl, each used for what only it can prove.
   endpoint changes) and moved by restarting its interface (expected:
   settles on the new server with one endpoint change); and 45 s of packet
   loss between a peer and its server (records how long the tunnel needs
-  after the path heals). Like cloud-vinyl, a small probe binary drives the
-  network checks so Chainsaw only handles Kubernetes state.
+  after the path heals). A small probe binary drives the network checks so
+  Chainsaw only handles Kubernetes state.
 
 ### Packaging and project
 
@@ -1201,12 +1198,12 @@ version and appVersion from the tag. Tools come from the Makefile's pinned
 targets, not from setup actions, so CI runs what a person runs; actions are
 pinned by commit; no secret beyond `GITHUB_TOKEN`.
 
-**Documentation** in Sphinx following the Plone
-documentation style (Diátaxis: a tutorial that connects one `wg-quick` site, how-tos for
+**Documentation** in Sphinx
+(Diátaxis: a tutorial that connects one `wg-quick` site, how-tos for
 spreading peers over zones, for moving a peer to another server, for
 monitoring sites with the shipped alerts and dashboards, for fixed
 gateway addresses on cloud providers
-(such as Elastic IPs on AWS) and for migrating from an existing WireGuard
+and for migrating from an existing WireGuard
 setup, reference for the CRDs and metrics, explanations of the redundancy
 model and of the gateway data plane). The data-plane explanation (one
 wireguard-go device with a gVisor netstack per pod, the path of a call,
@@ -1225,12 +1222,6 @@ why write access to slices is a sensitive permission (CVE-2021-25740).
 
 ## Prior art
 
-- **inlets / Inlets Uplink** (commercial): tunnels customer services into a
-  Kubernetes cluster, but over TLS websockets with the inlets client on the
-  remote side.
-- **wireguard-operator** (`vpn.wireguard-operator.io`): provisions WireGuard
-  servers for clients that route into the cluster; a VPN, not port
-  forwarding.
 - **The in-house predecessor**. Its redundancy model, its
   Service-follows-sessions routing and its tunnel check (handshake age plus
   TCP probe) are kept.
@@ -1246,7 +1237,7 @@ why write access to slices is a sensitive permission (CVE-2021-25740).
 - Remote identity supplied by the user (public key and tunnel address); the
   operator rejects duplicates; no IPAM.
 - Stock WireGuard client; an agent only if unavoidable.
-- Not tied to Hetzner; must run on other clusters.
+- Not tied to one provider; must run on other clusters.
 - Metrics that allow alerting when a site fails.
 - Approach A.
 - Ports allocated on the fly; nobody coordinates them by hand.
@@ -1258,7 +1249,7 @@ why write access to slices is a sensitive permission (CVE-2021-25740).
 - Addresses cannot move: plan for 4 servers with 4 fixed addresses.
 - The existing redundancy model is deliberate and stays.
 - Open source under the bluedynamics GitHub organisation; MIT, Apache or BSD;
-  conventions of cloud-vinyl; documentation following plone-doc-style.
+  the conventions under [Constraints](#constraints); documentation in Sphinx.
 - On 2026-12-17, for plan 4 and from the review of
   [plan 4a](../plans/2026-12-17-p4a-ship.md#decided-by-the-maintainer-on-2026-12-17):
   - Plan 4 is split into 4a (ship: the last plan 3 items, the chart, the
@@ -1289,11 +1280,11 @@ why write access to slices is a sensitive permission (CVE-2021-25740).
   - The repository goes public before the first CI run on GitHub, without
     announcement; the packages on ghcr.io are public too.
 
-## Calls made by Claude (please check)
+## Calls made while designing (please check)
 
-- Name `cloud-dialin` (`cloud-inlet` is too close to inlets); kinds
+- Name `cloud-dialin`; kinds
   `DialinGateway` and `DialinSite` (Gateway API's `Gateway` would clash).
-- License Apache-2.0 (as cloud-vinyl).
+- License Apache-2.0.
 - One DaemonSet pod per gateway server, selected by `nodeSelector`; NodePort
   with `externalTrafficPolicy: Local` by default, `LoadBalancer` allowed with
   weaker recovery and no deliberate zone spread.

@@ -1,7 +1,5 @@
 # Plan 3: API and controller, implementation plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
-
 **Goal:** `DialinGateway` and `DialinSite` objects drive the operator. A controller creates each gateway's objects, accepts sites, allocates their ports, owns the callers' NetworkPolicy and writes all status. Gateway pods follow site changes at run time without interrupting other sites. First, the data plane gets the EndpointSlice and containment work that plan 2 left.
 
 **Architecture:** Plan 2 built the data plane around a static site file. This plan replaces the file with the API and adds the controller:
@@ -36,7 +34,7 @@ The controller runs as one leader-elected manager with two reconcilers keyed by 
 - "Gateway data plane": "EndpointSlices", "Member Leases and cleanup", "Address state", the first paragraph of "Restart takeover", "Proxy";
 - "Monitoring": the rows with source "controller", and "Diagnosis";
 - "Testing": the envtest and E2E layers;
-- "Calls made by Claude", the list of plan 2's calls.
+- "Calls made while designing", the list of plan 2's calls.
 
 Also read [p2-carryover-for-plan-3.md](p2-carryover-for-plan-3.md) and the section "Decisions on these results" of the [plan 2 results](../milestones/2026-12-m2-data-plane.md).
 
@@ -82,7 +80,7 @@ The spec, plan 2's results and the carry-over leave these open. Each was decided
 - **C32 Names.** The DaemonSet, ServiceAccount, Role and RoleBinding are named `<gateway>-gateway`. The UDP Service, the NetworkPolicy and the generated key Secret keep the spec's names: `<gateway>-wireguard`, `<gateway>-callers` and `<gateway>-key`. [Task 11]
 - **C33 Conditions.** A gateway is `Ready` when its key is ready and at least one member is alive. Its `Degraded` reasons are `DuplicateAddress`, `ZoneLabelMissing` and the new `MemberDown`. A site's conditions follow the spec's "Diagnosis". `Degraded=True` (`PeerMissing`) means some but not all peers are connected. `ZoneRedundant=False` (`SingleZone`) means the connected peers span fewer than two zones. All reasons are listed in Task 9. [Tasks 9, 15]
 - **C34 Cleanup and owners.** The controller deletes a member Lease once it has expired and its node no longer exists or no longer matches the gateway's `nodeSelector`. It deletes an address-state ConfigMap when no gateway node has its address (or its node, when keyed by node) and its recorded node is no longer a gateway node. The pods set owner references (K3): on their Lease and state ConfigMaps to the `DialinGateway`, on slices to the `DialinSite`. Deleting a gateway or a site then removes them. [Tasks 14, 16]
-- **C35 Webhook certificates in the e2e cluster** come from cert-manager v1.21.1 through kubebuilder's `config/certmanager` overlay, as in cloud-vinyl. The Helm chart of plan 4 makes the same choice. [Tasks 17, 18]
+- **C35 Webhook certificates in the e2e cluster** come from cert-manager v1.21.1 through kubebuilder's `config/certmanager` overlay. The Helm chart of plan 4 makes the same choice. [Tasks 17, 18]
 - **C36 The e2e control case without the takeover** scales the controller to 0 replicas and patches the DaemonSet's `--takeover=false`, then scales the controller back. The API gets no field for it. [Task 18]
 - **C37 Events come from the controller only.** The gateway pod has no conditions of its own. [Task 15]
 - **C38 The controller's metrics carry `namespace`,** because one controller serves gateways in every namespace and names may repeat. The pod's metrics get the namespace from the scrape target, as before. [Task 15]
@@ -1453,7 +1451,7 @@ git add cmd/controller internal/controller config Dockerfile.controller Makefile
 C35, C36, C39; carry-over item 37. The gate for this task: the six e2e tests of plan 2 pass on kindnet with unchanged bounds.
 
 **Files:**
-- Create: `e2e/setup/install-cert-manager.sh` (v1.21.1, as cloud-vinyl's), `e2e/restart/cluster.go` (the slice, pod, status and metrics helpers out of `fixtures.go` and `dataplane_test.go`)
+- Create: `e2e/setup/install-cert-manager.sh` (v1.21.1), `e2e/restart/cluster.go` (the slice, pod, status and metrics helpers out of `fixtures.go` and `dataplane_test.go`)
 - Modify: `Makefile` (`e2e-cluster` installs cert-manager; `test-restart`, `test-dataplane` and `test-e2e` also build and load the controller image and run `e2e-deploy` before the tests), `e2e/restart/fixtures.go`, `e2e/restart/restart_test.go`, `e2e/restart/dataplane_test.go`, `e2e/restart/calls.go`, `e2e/restart/diagnostics.go`
 
 **Interfaces:**
@@ -1559,7 +1557,7 @@ The carry-over for plan 4 holds every deferred finding, each with its file and s
 
 - [ ] **Step 4: Update the spec**
 
-- "Calls made by Claude": C19 to C39 in the form of plan 2's list.
+- "Calls made while designing": C19 to C39 in the form of plan 2's list.
 - "Gateway data plane": the pod watches only its sites and its gateway's status, and reads its key once (C29, C30). Update "EndpointSlices" and "Member Leases and cleanup" for C20 and C21, removing the 100-slice bound and the plan 3 sentence. Update "Proxy" for C22. Update "Isolation" for C23. Update "Address state" for C27.
 - "API": `duplicateAddress`, `maxConnections`, `metrics.peerDetail`.
 - "Rollouts and outages": the drain no longer stops at about 250 slices.

@@ -1,7 +1,5 @@
 # Milestone 1: restart recovery, implementation plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
-
 **Goal:** Prove, in kind with kube-proxy and with Cilium, that a restarted gateway pod gets its tunnels back within one remote keepalive interval and keeps them, before the rest of cloud-dialin is built.
 
 **Architecture:** First a cheap pre-gate: the spike's gateway runs in a kind harness against a stock kernel-WireGuard remote behind NAT. If that passes, the real data-plane packages follow:
@@ -45,7 +43,7 @@ Peers come from a static file for now; plan 3 replaces that with the CRD watch. 
 - **Versions:** libraries and build tools at their newest releases as of 2026-12-10: the kubebuilder v4.16.0 scaffold, controller-runtime v0.25.3, `k8s.io/*` v0.37.4, controller-gen v0.23.0, kustomize v5.8.3, golangci-lint v2.16.0 (the first release that reads Go 1.27 export data).
 - **Layout:** kubebuilder v4, domain `bluedynamics.eu`, project name `cloud-dialin`. The controller binary lives in `cmd/controller` and the gateway in `cmd/gateway`.
 - **WireGuard:** `golang.zx2c4.com/wireguard` pinned at `v0.0.0-20261024220952-b3bc704ef0ee`, the spike's version.
-- **Unit tests:** `testing` with testify `require` and `assert`, as most cloud-vinyl tests do. They need no root, no kernel module and no cluster.
+- **Unit tests:** `testing` with testify `require` and `assert`. They need no root, no kernel module and no cluster.
 - **Gateway pod:** non-root, read-only root filesystem, `allowPrivilegeEscalation: false`, all capabilities dropped, `RuntimeDefault` seccomp, no `hostNetwork`. Image `ghcr.io/bluedynamics/cloud-dialin-gateway:dev` from `gcr.io/distroless/static:nonroot`.
 - **UDP Service:** WireGuard port in the pod 51820, NodePort 31820, `externalTrafficPolicy: Local`, `publishNotReadyAddresses: true`.
 - **Addresses in tests and examples:** tunnel subnet `10.33.0.1/24`, first peer `10.33.0.5`.
@@ -80,7 +78,7 @@ Peers come from a static file for now; plan 3 replaces that with the CRD watch. 
 - Create (generated): `PROJECT`, `Makefile`, `cmd/main.go`, `Dockerfile`, `config/`, `hack/boilerplate.go.txt`, `.github/workflows/`, `.gitignore`, `.dockerignore`, `.custom-gcl.yml`, `README.md`, `go.mod`, `go.sum`
 - Move: `cmd/main.go` → `cmd/controller/main.go`; `Dockerfile` → `Dockerfile.controller`
 - Delete (generated, unused): `test/e2e/`, `test/utils/`, `.github/workflows/test-e2e.yml`, `AGENTS.md`, `.devcontainer/`
-- Copy: `.golangci.yml` from cloud-vinyl (`github.com/bluedynamics/cloud-vinyl`)
+- Create: `.golangci.yml`
 - Create: `LICENSE` (Apache-2.0 text)
 
 **Interfaces:**
@@ -704,7 +702,7 @@ git add internal/gateway && git commit -m "feat: orchestrate gateway start, take
 - names the store `ConfigMapName(gatewayName, publicAddress)` and serves `Handler()`;
 - runs `Gateway.Run` until SIGTERM.
 
-`Dockerfile.gateway` follows cloud-vinyl's `Dockerfile.agent`: a `golang:1.27` builder with `CGO_ENABLED=0`, distroless static nonroot, `USER 65532:65532`, and image labels for the title `cloud-dialin-gateway`, the source and the license.
+`Dockerfile.gateway`: a `golang:1.27` builder with `CGO_ENABLED=0`, distroless static nonroot, `USER 65532:65532`, and image labels for the title `cloud-dialin-gateway`, the source and the license.
 
 - [ ] **Step 1: Build the binary and the image**
 

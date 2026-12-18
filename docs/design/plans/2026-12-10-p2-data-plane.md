@@ -1,7 +1,5 @@
 # Plan 2: data plane, implementation plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
-
 **Goal:** A gateway pod serves sites end to end: it holds and lets go of peers, sends only to peers that send transport data, proxies and probes every port, writes its EndpointSlices and its member Lease, drains on shutdown and exports metrics. Sites still come from a static file.
 
 **Architecture:** Milestone 1 built the device, the restart takeover and the address state. This plan adds one package per concern around them and wires them in `internal/gateway`:
@@ -1821,7 +1819,7 @@ Only where this plan decided something the spec left open or says differently:
 - "Address state": the write rate and the last save at shutdown (C14);
 - "Rollouts and outages": the drain times (C15);
 - "Monitoring": the new metric, the gauge for the probe duration (C9), `node` on `dialin_gateway_peers`, the metrics port (C10);
-- "Calls made by Claude (please check)": one line per call C1 to C18 that stands;
+- "Calls made while designing (please check)": one line per call C1 to C18 that stands;
 - "Left to the builder": remove what is now decided;
 - "Risks to verify early": the outcome of risk 4 from the capacity numbers; under risk 6 a note on what the gate changes for a remote that moves by restarting its interface.
 

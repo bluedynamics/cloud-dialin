@@ -70,8 +70,6 @@ These are not review findings, but plan 3 or the project owner decides them.
   The ICMPv6 rule of the netstack (echo requests, and errors about the sender's own connections) is tested only in `internal/netstack`, not through a device.
 - **`dialin_peer_transfer_bytes_total{direction="tx"}`** includes the 148 bytes of every initiation the gate blocked, because the bind reports them as sent.
   The metric's help text says so.
-- **Commit trailers:** the commits of Tasks 2, 5 and 8 and their fix commits lack `Claude Opus 5.5` in their `Assisted-by:` trailer.
-  Fix it when the history is squashed or rewritten for the public push.
 
 ## Deferred review findings of plan 2
 
