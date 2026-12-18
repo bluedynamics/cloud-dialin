@@ -26,6 +26,7 @@ import (
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -37,11 +38,12 @@ import (
 	"github.com/bluedynamics/cloud-dialin/internal/validate"
 )
 
-// The match condition skips an object that is being deleted (see deleting)
-// at the API server already, so a webhook that is down does not block the
-// deletion either.
-// +kubebuilder:webhook:path=/validate-dialin-bluedynamics-eu-v1alpha1-dialingateway,mutating=false,failurePolicy=fail,sideEffects=None,groups=dialin.bluedynamics.eu,resources=dialingateways,verbs=create;update,versions=v1alpha1,name=vdialingateway-v1alpha1.kb.io,admissionReviewVersions=v1,timeoutSeconds=10,patch=`{"matchConditions":[{"name":"not-deleting","expression":"!has(object.metadata.deletionTimestamp)"}]}`
-// +kubebuilder:webhook:path=/validate-dialin-bluedynamics-eu-v1alpha1-dialinsite,mutating=false,failurePolicy=fail,sideEffects=None,groups=dialin.bluedynamics.eu,resources=dialinsites,verbs=create;update,versions=v1alpha1,name=vdialinsite-v1alpha1.kb.io,admissionReviewVersions=v1,timeoutSeconds=10,patch=`{"matchConditions":[{"name":"not-deleting","expression":"!has(object.metadata.deletionTimestamp)"}]}`
+// The match condition skips an update of an object that is being deleted and
+// whose spec is unchanged (see skipDeleting) at the API server already, so a
+// webhook that is down does not block the deletion either. A create never
+// reads oldObject: the left side of || is true there.
+// +kubebuilder:webhook:path=/validate-dialin-bluedynamics-eu-v1alpha1-dialingateway,mutating=false,failurePolicy=fail,sideEffects=None,groups=dialin.bluedynamics.eu,resources=dialingateways,verbs=create;update,versions=v1alpha1,name=vdialingateway-v1alpha1.kb.io,admissionReviewVersions=v1,timeoutSeconds=10,patch=`{"matchConditions":[{"name":"not-deleting","expression":"!has(object.metadata.deletionTimestamp) || object.spec != oldObject.spec"}]}`
+// +kubebuilder:webhook:path=/validate-dialin-bluedynamics-eu-v1alpha1-dialinsite,mutating=false,failurePolicy=fail,sideEffects=None,groups=dialin.bluedynamics.eu,resources=dialinsites,verbs=create;update,versions=v1alpha1,name=vdialinsite-v1alpha1.kb.io,admissionReviewVersions=v1,timeoutSeconds=10,patch=`{"matchConditions":[{"name":"not-deleting","expression":"!has(object.metadata.deletionTimestamp) || object.spec != oldObject.spec"}]}`
 
 // Setup registers the validators of both kinds with the manager's webhook
 // server. The site validator reads through the manager's API reader, not its
@@ -70,10 +72,10 @@ func (v *GatewayValidator) ValidateCreate(_ context.Context, gw *v1alpha1.Dialin
 }
 
 // ValidateUpdate implements admission.Validator. Besides the rules of a
-// create, it refuses a change of an immutable field. It lets an object that
-// is being deleted through; see deleting.
+// create, it refuses a change of an immutable field. It lets a deleting
+// object with an unchanged spec through; see skipDeleting.
 func (v *GatewayValidator) ValidateUpdate(_ context.Context, old, gw *v1alpha1.DialinGateway) (admission.Warnings, error) {
-	if deleting(gw) {
+	if skipDeleting(old, gw, old.Spec, gw.Spec) {
 		return nil, nil
 	}
 	return nil, invalid("DialinGateway", gw.Name, append(validate.Gateway(gw), validate.GatewayUpdate(old, gw)...))
@@ -97,10 +99,10 @@ func (v *SiteValidator) ValidateCreate(ctx context.Context, site *v1alpha1.Diali
 	return v.validate(ctx, site)
 }
 
-// ValidateUpdate implements admission.Validator. It lets an object that is
-// being deleted through; see deleting.
-func (v *SiteValidator) ValidateUpdate(ctx context.Context, _, site *v1alpha1.DialinSite) (admission.Warnings, error) {
-	if deleting(site) {
+// ValidateUpdate implements admission.Validator. It lets a deleting object
+// with an unchanged spec through; see skipDeleting.
+func (v *SiteValidator) ValidateUpdate(ctx context.Context, old, site *v1alpha1.DialinSite) (admission.Warnings, error) {
+	if skipDeleting(old, site, old.Spec, site.Spec) {
 		return nil, nil
 	}
 	return v.validate(ctx, site)
@@ -169,12 +171,15 @@ func ownedBySite(svc *corev1.Service, site *v1alpha1.DialinSite) bool {
 		owner.APIVersion == v1alpha1.GroupVersion.String()
 }
 
-// deleting reports whether obj is being deleted. Its updates are not
-// checked: removing the last finalizer is an update, and an object stored
-// from before, which the current rules refuse, must still finish its
-// deletion, as a foreground deletion such as ArgoCD's waits for it.
-func deleting(obj client.Object) bool {
-	return obj.GetDeletionTimestamp() != nil
+// skipDeleting tells whether an update needs no check: the object is being deleted
+// and its spec is unchanged, as when a finalizer comes off. A deleting object
+// stored from before, which the current rules refuse, must still finish its
+// deletion, as a foreground deletion such as ArgoCD's waits for it. A spec
+// change of a deleting object is checked: a site held by a finalizer must not
+// take another site's peer key. The specs compare semantically, as the API
+// server does for the match condition's `!=`.
+func skipDeleting[T any](oldObj, newObj client.Object, oldSpec, newSpec T) bool {
+	return newObj.GetDeletionTimestamp() != nil && oldObj != nil && equality.Semantic.DeepEqual(oldSpec, newSpec)
 }
 
 // invalid wraps errs into the API server's Invalid error, or returns nil.

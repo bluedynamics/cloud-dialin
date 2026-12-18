@@ -376,22 +376,78 @@ func (noReads) List(context.Context, client.ObjectList, ...client.ListOption) er
 	return errors.New("read refused")
 }
 
-// Both validators let every update of an object that is being deleted
-// through, without reading anything.
-func TestValidatorsSkipDeletingObjects(t *testing.T) {
+// Both validators skip an update of an object that is being deleted only when
+// its spec is unchanged, as when a finalizer comes off. The stored spec may
+// break a current rule; a changed spec is validated.
+func TestValidatorsSkipOnlyUnchangedDeletingSpecs(t *testing.T) {
 	deleting := metav1.Now()
+
 	gw := newGateway("ns", "main")
-	changed := gw.DeepCopy()
-	changed.DeletionTimestamp = &deleting
-	changed.Spec.TunnelAddress = "10.34.0.1/24"
-	changed.Spec.MemberLease.RenewInterval = &metav1.Duration{Duration: time.Hour}
-	_, err := (&webhook.GatewayValidator{}).ValidateUpdate(t.Context(), gw, changed)
-	assert.NoError(t, err, "a deleting gateway")
+	gw.Spec.TunnelAddress = "not-a-cidr" // stored from before, refused today
+	gw.DeletionTimestamp = &deleting
+	unchangedGw := gw.DeepCopy()
+	unchangedGw.Finalizers = nil
+	_, err := (&webhook.GatewayValidator{}).ValidateUpdate(t.Context(), gw, unchangedGw)
+	assert.NoError(t, err, "a deleting gateway with the same spec")
+	changedGw := gw.DeepCopy()
+	changedGw.Spec.MemberLease.RenewInterval = &metav1.Duration{Duration: time.Hour}
+	_, err = (&webhook.GatewayValidator{}).ValidateUpdate(t.Context(), gw, changedGw)
+	assert.Error(t, err, "a deleting gateway with a changed spec")
 
 	site := newSite("ns", "acme", "main", 1, "10.34.0.5")
 	site.DeletionTimestamp = &deleting
-	_, err = (&webhook.SiteValidator{Client: noReads{}}).ValidateUpdate(t.Context(), site, site)
-	assert.NoError(t, err, "a deleting site")
+	unchanged := site.DeepCopy()
+	unchanged.Finalizers = nil
+	_, err = (&webhook.SiteValidator{Client: noReads{}}).ValidateUpdate(t.Context(), site, unchanged)
+	assert.NoError(t, err, "a deleting site with the same spec, without reading anything")
+	changed := site.DeepCopy()
+	changed.Spec.Peers[0].Address = "10.34.0.6"
+	_, err = (&webhook.SiteValidator{Client: noReads{}}).ValidateUpdate(t.Context(), site, changed)
+	assert.ErrorContains(t, err, "read refused", "a deleting site with a changed spec is validated")
+}
+
+// A site held by a finalizer must not take another site's peer key through a
+// spec update; the API server evaluates the real match condition here.
+func TestDeletingSiteSpecChangeIsChecked(t *testing.T) {
+	c, _ := newClient(t)
+	ns := namespace(t)
+	require.NoError(t, c.Create(t.Context(), newGateway(ns, "gw")))
+	require.NoError(t, c.Create(t.Context(), newSite(ns, "acme", "gw", 1, "10.33.0.5")))
+	other := newSite(ns, "other", "gw", 2, "10.33.0.6")
+	other.Finalizers = []string{"example.com/hold"}
+	require.NoError(t, c.Create(t.Context(), other))
+	okey := client.ObjectKeyFromObject(other)
+	require.NoError(t, c.Delete(t.Context(), other))
+	require.NoError(t, c.Get(t.Context(), okey, other))
+
+	taken := other.DeepCopy()
+	taken.Spec.Peers[0].PublicKey = key(1)
+	err := c.Update(t.Context(), taken)
+	require.Error(t, err, "the spec change of the deleting site is checked")
+	assert.Contains(t, err.Error(), "already used by site \"acme\"")
+
+	other.Finalizers = nil
+	require.NoError(t, c.Update(t.Context(), other), "the finalizer comes off, the spec unchanged")
+	require.Eventually(t, func() bool {
+		return apierrors.IsNotFound(c.Get(t.Context(), okey, &v1alpha1.DialinSite{}))
+	}, 10*time.Second, 50*time.Millisecond, "the site is gone")
+}
+
+// Both webhooks skip a deleting object at the API server only while its spec
+// is unchanged.
+func TestMatchConditionChecksSpecChanges(t *testing.T) {
+	const expression = "!has(object.metadata.deletionTimestamp) || object.spec != oldObject.spec"
+	require.NotEmpty(t, env.WebhookInstallOptions.ValidatingWebhooks)
+	var names []string
+	for _, cfg := range env.WebhookInstallOptions.ValidatingWebhooks {
+		for _, wh := range cfg.Webhooks {
+			names = append(names, wh.Name)
+			require.Len(t, wh.MatchConditions, 1, wh.Name)
+			assert.Equal(t, "not-deleting", wh.MatchConditions[0].Name, wh.Name)
+			assert.Equal(t, expression, wh.MatchConditions[0].Expression, wh.Name)
+		}
+	}
+	assert.ElementsMatch(t, []string{"vdialingateway-v1alpha1.kb.io", "vdialinsite-v1alpha1.kb.io"}, names)
 }
 
 // The webhook configurations skip objects that are being deleted with a

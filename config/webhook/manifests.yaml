@@ -13,7 +13,7 @@ webhooks:
       path: /validate-dialin-bluedynamics-eu-v1alpha1-dialingateway
   failurePolicy: Fail
   matchConditions:
-  - expression: '!has(object.metadata.deletionTimestamp)'
+  - expression: '!has(object.metadata.deletionTimestamp) || object.spec != oldObject.spec'
     name: not-deleting
   name: vdialingateway-v1alpha1.kb.io
   rules:
@@ -37,7 +37,7 @@ webhooks:
       path: /validate-dialin-bluedynamics-eu-v1alpha1-dialinsite
   failurePolicy: Fail
   matchConditions:
-  - expression: '!has(object.metadata.deletionTimestamp)'
+  - expression: '!has(object.metadata.deletionTimestamp) || object.spec != oldObject.spec'
     name: not-deleting
   name: vdialinsite-v1alpha1.kb.io
   rules:
