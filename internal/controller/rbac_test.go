@@ -56,6 +56,7 @@ func TestControllerHoldsWhatItGrants(t *testing.T) {
 		Gateway:         gw,
 		KeySecret:       render.KeySecretName(gw.Name),
 		StateConfigMaps: []string{"main-state-a", "main-state-b"},
+		MemberLeases:    []string{"main-member-a", "main-member-b"},
 	})
 	require.NotEmpty(t, role.Rules)
 	for _, want := range role.Rules {

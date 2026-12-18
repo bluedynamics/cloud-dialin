@@ -37,6 +37,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/bluedynamics/cloud-dialin/api/v1alpha1"
+	"github.com/bluedynamics/cloud-dialin/internal/member"
 	"github.com/bluedynamics/cloud-dialin/internal/wgdev"
 )
 
@@ -155,6 +156,21 @@ func stateConfigMapNames(c assert.TestingT, ns string) []string {
 	}
 	for _, r := range role.Rules {
 		if slices.Equal(r.Resources, []string{"configmaps"}) && slices.Contains(r.Verbs, "get") {
+			return r.ResourceNames
+		}
+	}
+	return nil
+}
+
+// memberLeaseNames returns the resourceNames of the Role's Lease update rule,
+// nil when it has none.
+func memberLeaseNames(c assert.TestingT, ns string) []string {
+	var role rbacv1.Role
+	if !get(c, ns, "main-gateway", &role) {
+		return nil
+	}
+	for _, r := range role.Rules {
+		if slices.Equal(r.Resources, []string{"leases"}) && slices.Contains(r.Verbs, "update") {
 			return r.ResourceNames
 		}
 	}
@@ -380,6 +396,38 @@ func TestEndpointsFollowNodes(t *testing.T) {
 	endpointsAre([]v1alpha1.GatewayEndpoint{
 		{Node: n2.Name, Address: "203.0.113.12:" + itoa(port), Zone: "b"},
 	}, []string{"main-addr-203.0.113.12"})
+}
+
+// TestRoleFollowsTheNodes checks C50: the Role names a node's member Lease
+// no later than the status lists the node, because a joining node's pod
+// starts when it sees its entry and then needs to update its Lease.
+func TestRoleFollowsTheNodes(t *testing.T) {
+	ns := setup(t)
+	n1 := createNode(t, ns, "n1", gatewayNode(ns, "a"), map[string]string{addressAnno: "203.0.113.11"})
+	n2 := createNode(t, ns, "n2", map[string]string{zoneLabel: "b"}, nil, "203.0.113.12")
+	create(t, newGateway(ns, nextNodePort()))
+
+	leases := func(nodes ...*corev1.Node) []string {
+		names := make([]string, 0, len(nodes))
+		for _, n := range nodes {
+			names = append(names, member.LeaseName("main", n.Name))
+		}
+		slices.Sort(names)
+		return names
+	}
+	eventually(t, func(c *assert.CollectT) { assert.Equal(c, leases(n1), memberLeaseNames(c, ns)) })
+
+	updateNode(t, n2.Name, func(n *corev1.Node) { n.Labels[selectorLabel] = ns })
+	want := member.LeaseName("main", n2.Name)
+	eventually(t, func(c *assert.CollectT) {
+		// Read the status first: a node in it must already be in the Role.
+		listed := slices.ContainsFunc(gatewayOf(c, ns).Status.Endpoints, func(ep v1alpha1.GatewayEndpoint) bool { return ep.Node == n2.Name })
+		names := memberLeaseNames(c, ns)
+		if listed {
+			assert.Contains(t, names, want, "the status lists the node before the Role names its Lease (C50)")
+		}
+		assert.Equal(c, leases(n1, n2), names)
+	})
 }
 
 func TestLoadBalancerEndpoints(t *testing.T) {

@@ -86,6 +86,7 @@ type GatewayInputs struct {
 	KeySecret       string   // the generated or referenced Secret
 	PublicKey       string   // base64; goes into the pod template's annotation dialin.bluedynamics.eu/public-key
 	StateConfigMaps []string // the address-state ConfigMap names the Role allows
+	MemberLeases    []string // sorted; the member Lease names the Role allows to update
 }
 
 // KeySecretName is the name of the Secret the controller generates the
@@ -265,8 +266,13 @@ func Role(in GatewayInputs) *rbacv1.Role {
 		rule(dialin, "dialingateways", []string{gw.Name}, "get", "list", "watch"),
 		rule(corev1.GroupName, "secrets", []string{in.KeySecret}, "get"),
 		rule(discoveryv1.GroupName, "endpointslices", nil, "get", "list", "create", "update", "delete", "deletecollection"),
-		rule(coordinationv1.GroupName, "leases", nil, "get", "list", "create", "update"),
+		rule(coordinationv1.GroupName, "leases", nil, "get", "list", "create"),
 		rule(corev1.GroupName, "configmaps", nil, "create"),
+	}
+	// An empty resourceNames list allows every name (K1), so no nodes means
+	// no update rule.
+	if len(in.MemberLeases) > 0 {
+		rules = append(rules, rule(coordinationv1.GroupName, "leases", slices.Clone(in.MemberLeases), "update"))
 	}
 	if len(in.StateConfigMaps) > 0 {
 		rules = append(rules, rule(corev1.GroupName, "configmaps", slices.Clone(in.StateConfigMaps), "get", "update"))

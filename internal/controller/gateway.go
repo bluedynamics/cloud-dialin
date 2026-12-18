@@ -52,6 +52,7 @@ import (
 
 	"github.com/bluedynamics/cloud-dialin/api/v1alpha1"
 	"github.com/bluedynamics/cloud-dialin/internal/addrstate"
+	"github.com/bluedynamics/cloud-dialin/internal/member"
 	"github.com/bluedynamics/cloud-dialin/internal/render"
 	"github.com/bluedynamics/cloud-dialin/internal/validate"
 	"github.com/bluedynamics/cloud-dialin/internal/wgdev"
@@ -309,6 +310,7 @@ func (r *GatewayReconciler) reconcile(ctx context.Context, gw *v1alpha1.DialinGa
 		KeySecret:       secret,
 		PublicKey:       key.PublicKey().String(),
 		StateConfigMaps: stateConfigMaps(gw, endpoints),
+		MemberLeases:    memberLeases(gw, endpoints),
 	}
 	if err := r.applyPodObjects(ctx, in); err != nil {
 		return ctrl.Result{}, err
@@ -629,6 +631,17 @@ func stateConfigMaps(gw *v1alpha1.DialinGateway, endpoints []v1alpha1.GatewayEnd
 		}
 	}
 	return sets.List(names)
+}
+
+// memberLeases returns the sorted names of the member Leases of the nodes in
+// endpoints, which the gateway's pods update.
+func memberLeases(gw *v1alpha1.DialinGateway, endpoints []v1alpha1.GatewayEndpoint) []string {
+	names := make([]string, 0, len(endpoints))
+	for _, ep := range endpoints {
+		names = append(names, member.LeaseName(gw.Name, ep.Node))
+	}
+	slices.Sort(names)
+	return names
 }
 
 // degraded returns the Degraded condition for the endpoints: DuplicateAddress

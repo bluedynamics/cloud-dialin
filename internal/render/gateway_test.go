@@ -191,7 +191,7 @@ func TestRoleOmitsEmptyNames(t *testing.T) {
 		rule("dialin.bluedynamics.eu", "dialingateways", []string{"main"}, "get", "list", "watch"),
 		rule("", "secrets", []string{"main-key"}, "get"),
 		rule("discovery.k8s.io", "endpointslices", nil, "get", "list", "create", "update", "delete", "deletecollection"),
-		rule("coordination.k8s.io", "leases", nil, "get", "list", "create", "update"),
+		rule("coordination.k8s.io", "leases", nil, "get", "list", "create"),
 		rule("", "configmaps", nil, "create"),
 	}
 
@@ -199,12 +199,36 @@ func TestRoleOmitsEmptyNames(t *testing.T) {
 	role := render.Role(in)
 	assert.Equal(t, "main-gateway", role.Name)
 	assert.Equal(t, "connectors", role.Namespace)
-	assert.Equal(t, common, role.Rules, "an empty resourceNames list would allow every ConfigMap (K1)")
+	assert.Equal(t, common, role.Rules, "an empty resourceNames list would allow every ConfigMap or Lease (K1)")
 
 	in.StateConfigMaps = []string{"main-addr-203.0.113.11", "main-addr-203.0.113.12"}
 	assert.Equal(t, slices.Concat(common, []rbacv1.PolicyRule{
 		rule("", "configmaps", []string{"main-addr-203.0.113.11", "main-addr-203.0.113.12"}, "get", "update"),
 	}), render.Role(in).Rules)
+}
+
+func TestRoleUpdatesOnlyMemberLeases(t *testing.T) {
+	rule := func(names []string, verbs ...string) rbacv1.PolicyRule {
+		return rbacv1.PolicyRule{APIGroups: []string{"coordination.k8s.io"}, Resources: []string{"leases"}, ResourceNames: names, Verbs: verbs}
+	}
+	leaseRules := func(role *rbacv1.Role) (rules []rbacv1.PolicyRule) {
+		for _, r := range role.Rules {
+			if slices.Equal(r.Resources, []string{"leases"}) {
+				rules = append(rules, r)
+			}
+		}
+		return rules
+	}
+
+	in := inputs(gateway())
+	assert.Equal(t, []rbacv1.PolicyRule{rule(nil, "get", "list", "create")}, leaseRules(render.Role(in)),
+		"an empty resourceNames list would allow every Lease (K1), so no nodes means no update rule")
+
+	in.MemberLeases = []string{"main-member-worker-1", "main-member-worker-2"}
+	assert.Equal(t, []rbacv1.PolicyRule{
+		rule(nil, "get", "list", "create"),
+		rule([]string{"main-member-worker-1", "main-member-worker-2"}, "update"),
+	}, leaseRules(render.Role(in)))
 }
 
 func TestRoleBinding(t *testing.T) {
