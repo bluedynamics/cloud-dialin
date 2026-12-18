@@ -17,8 +17,9 @@ limitations under the License.
 // Package webhook has the validating admission webhooks of DialinGateway and
 // DialinSite. They call internal/validate for the rules, and for a site add
 // those that need other objects: the gateway, the other sites of the gateway
-// and the Services of the namespace. Deletes are not checked, and neither is
-// an update of an object that is being deleted.
+// and the Services of the namespace. Deletes are not checked. An update of an
+// object that is being deleted is skipped only while its spec is unchanged
+// (see skipDeleting).
 package webhook
 
 import (
@@ -164,7 +165,10 @@ func (v *SiteValidator) foreignService(ctx context.Context, site *v1alpha1.Diali
 }
 
 // ownedBySite reports whether the controller owner of svc is a DialinSite of
-// the site's name.
+// the site's name. It compares the full APIVersion, not only the group. Service names are checked for conflicts only among the sites
+// of one gateway (validate.Conflicts); the sites of two gateways in a
+// namespace collide only once one Service exists, which this check and the
+// controller's ServiceNameConflict then catch.
 func ownedBySite(svc *corev1.Service, site *v1alpha1.DialinSite) bool {
 	owner := metav1.GetControllerOf(svc)
 	return owner != nil && owner.Kind == "DialinSite" && owner.Name == site.Name &&

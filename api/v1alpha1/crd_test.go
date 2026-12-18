@@ -329,6 +329,9 @@ func durationRejects() []rejectCase {
 }
 
 func TestSchemaRejects(t *testing.T) {
+	// A case with the field "" (the root rules on metadata.name and the like)
+	// has no field path to check: ErrorContains("") passes for any error, so
+	// the message substring carries the assertion.
 	cases := []rejectCase{
 		// DialinGateway
 		{"gateway name of 54 characters", gateway(func(g *v1alpha1.DialinGateway) { g.Name = strings.Repeat("a", 54) }),

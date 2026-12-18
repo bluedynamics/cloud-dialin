@@ -175,10 +175,10 @@ func (tun *netTun) Write(buf [][]byte, offset int) (int, error) {
 // tunnel MTU and sets "don't fragment", so a fragment comes from a broken or
 // hostile remote, and the stack's reassembly memory is shared by all peers.
 // (An IPv6 fragment has a fragment extension header, so its transport
-// protocol is not TCP or ICMPv6 and it is dropped below.) Only TCP and ICMP go: the stack has no other transport, and
-// would answer a UDP datagram with an ICMP protocol unreachable. Of ICMP only
-// echo requests and errors about the sender's own connections go (see
-// acceptedICMPv4 and acceptedICMPv6).
+// protocol is not TCP or ICMPv6 and it is dropped below.) Only TCP and ICMP
+// go: the stack has no other transport, and would answer a UDP datagram with
+// an ICMP protocol unreachable. Of ICMP only echo requests and errors about
+// the sender's own connections go (see acceptedICMPv4 and acceptedICMPv6).
 func (tun *netTun) accepted(packet []byte) (tcpip.NetworkProtocolNumber, bool) {
 	switch packet[0] >> 4 {
 	case 4:

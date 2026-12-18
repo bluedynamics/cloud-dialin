@@ -21,6 +21,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"log/slog"
@@ -843,6 +844,9 @@ func updateSite(t *testing.T, site *v1alpha1.DialinSite, write func(*v1alpha1.Di
 	}))
 }
 
+// Once the gateway has stopped, Apply returns ErrStopped for good: the loop
+// must end instead of retrying it every applyRetry, or the process never
+// exits after a shutdown.
 func TestStoppedGatewayEndsTheApplies(t *testing.T) {
 	changes := make(chan struct{}, 1)
 	changes <- struct{}{}
@@ -1003,6 +1007,29 @@ func TestProbeFlagsAreChecked(t *testing.T) {
 				return
 			}
 			require.ErrorContains(t, err, tc.wantErr)
+		})
+	}
+}
+
+// main exits 0 on --help and prints no second line for an error the FlagSet
+// has already written; both depend on the class of the error parseConfig
+// returns.
+func TestParseConfigErrorClasses(t *testing.T) {
+	tests := []struct {
+		name         string
+		args         []string
+		help, badFlg bool
+	}{
+		{"help", []string{"--help"}, true, false},
+		{"unknown flag", []string{"--no-such-flag"}, false, true},
+		{"unparsable value", []string{"--probe-interval=abc"}, false, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := parseConfig(tc.args)
+			require.Error(t, err)
+			assert.Equal(t, tc.help, errors.Is(err, flag.ErrHelp))
+			assert.Equal(t, tc.badFlg, errors.Is(err, errBadFlags))
 		})
 	}
 }

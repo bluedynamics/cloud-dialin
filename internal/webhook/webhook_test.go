@@ -392,7 +392,10 @@ func TestValidatorsSkipOnlyUnchangedDeletingSpecs(t *testing.T) {
 	changedGw := gw.DeepCopy()
 	changedGw.Spec.MemberLease.RenewInterval = &metav1.Duration{Duration: time.Hour}
 	_, err = (&webhook.GatewayValidator{}).ValidateUpdate(t.Context(), gw, changedGw)
-	assert.Error(t, err, "a deleting gateway with a changed spec")
+	// The stored TunnelAddress is invalid too, so any error would do; the edit's
+	// own rule must be the one that is reported.
+	assert.ErrorContains(t, err, "spec.memberLease",
+		"a deleting gateway with a changed spec is validated for its edit")
 
 	site := newSite("ns", "acme", "main", 1, "10.34.0.5")
 	site.DeletionTimestamp = &deleting

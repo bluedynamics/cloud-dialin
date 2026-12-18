@@ -473,7 +473,7 @@ func TestLeaseNameCutEndsAlphanumeric(t *testing.T) {
 	}
 }
 
-func TestReadFailureWarnsOnce(t *testing.T) {
+func TestReadFailureWarnsOncePerStep(t *testing.T) {
 	t.Run("a failed read logs one warning per step", func(t *testing.T) {
 		clk := newClock()
 		c := fake.NewSimpleClientset()
