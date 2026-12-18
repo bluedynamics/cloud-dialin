@@ -452,6 +452,7 @@ func TestStartWithoutController(t *testing.T) {
 	st := mustStart(t, f, f.config(t), discard())
 	assert.Equal(t, sites.Config{Sites: []sites.Site{served(t, site, 5)}}, st.opts.Sites)
 	assert.Equal(t, f.key, st.opts.Device.PrivateKey)
+	assert.Equal(t, machineTunnelMTU(t), st.opts.Device.MTU, "the tunnel MTU follows the pod's route to the internet")
 	assert.Equal(t, testZone, st.opts.Zone)
 	store, ok := st.opts.Store.(*addrstate.ConfigMapStore)
 	require.True(t, ok, "%T", st.opts.Store)
@@ -1032,4 +1033,15 @@ func TestParseConfigErrorClasses(t *testing.T) {
 			assert.Equal(t, tc.badFlg, errors.Is(err, errBadFlags))
 		})
 	}
+}
+
+// machineTunnelMTU is the tunnel MTU the gateway derives from the routes of
+// the machine the test runs on.
+func machineTunnelMTU(t *testing.T) int {
+	t.Helper()
+	route, err := wgdev.InternetRouteMTU(wgdev.RouteMTU)
+	require.NoError(t, err)
+	mtu, err := wgdev.TunnelMTU(route)
+	require.NoError(t, err)
+	return mtu
 }
