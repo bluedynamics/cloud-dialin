@@ -42,6 +42,15 @@ linters:
               desc: test helpers; import them from _test.go files only
             - pkg: github.com/bluedynamics/cloud-dialin/internal/k8stest
               desc: test helpers; import them from _test.go files only
+            - pkg: github.com/bluedynamics/cloud-dialin/internal/envtestutil
+              desc: test helper; import it from _test.go files only
+        upstream-netstack:
+          list-mode: lax
+          files:
+            - "$all"
+          deny:
+            - pkg: golang.zx2c4.com/wireguard/tun/netstack
+              desc: use internal/netstack, whose Close is safe against a blocked WriteNotify send
     forbidigo:
       analyze-types: true
       forbid:
