@@ -524,6 +524,17 @@ fragment comes only from a broken or hostile remote, and no remote can fill
 the reassembly memory that all peers share. A ping to the gateway address
 must therefore fit into one packet.
 
+The tunnel MTU is the MTU of the pod's route to the internet less the 80
+bytes WireGuard adds over IPv6, at most 1280; a gateway whose route leaves
+less than 576 bytes for the tunnel does not start. The netstack announces
+its MSS from that MTU, so TCP on both ends keeps the encrypted datagrams at
+1360 bytes or less, whatever MTU the remote's interface has. The pod sends
+them unfragmented, and common internet paths, consumer lines with PPPoE or
+DS-Lite among them, carry them whole. WireGuard does not set "don't
+fragment": a remote at WireGuard's default of 1420 would send datagrams of
+1480 bytes, which a smaller path fragments, and the internet loses
+fragments too often to rely on them.
+
 **Holding a peer.** A pod *holds* a peer while it has received an
 authenticated packet from that peer within `peerIdleTimeout` (45 s, three
 recommended keepalive intervals). Only held peers are probed and used by the

@@ -241,6 +241,10 @@ type started struct {
 // zone. A pod whose entry exists starts so without the controller (Review
 // Focus 3).
 func start(ctx context.Context, cfg config, restCfg *rest.Config, log *slog.Logger) (*started, error) {
+	mtu, err := tunnelMTU()
+	if err != nil {
+		return nil, err
+	}
 	apiCfg := rest.CopyConfig(restCfg)
 	apiCfg.Timeout = apiTimeout
 	apiCfg.QPS, apiCfg.Burst = apiQPS, apiBurst
@@ -269,12 +273,23 @@ func start(ctx context.Context, cfg config, restCfg *rest.Config, log *slog.Logg
 	owner := gatewayOwner(cfg.gatewayName, src.GatewayUID())
 	store, takeover := chooseStore(cfg, client, st.endpoint, owner, log)
 	identity := newIdentity(cfg.podName)
-	log.Info("gateway starting", "pod", cfg.podName, "holder", identity, "node", cfg.nodeName, "zone", st.endpoint.Zone)
+	log.Info("gateway starting", "pod", cfg.podName, "holder", identity, "node", cfg.nodeName, "zone", st.endpoint.Zone,
+		"tunnelMTU", mtu)
 	st.opts = options(cfg, key, client)
+	st.opts.Device.MTU = mtu
 	st.opts.Sites, st.opts.Zone, st.opts.Owner = src.Sites(), st.endpoint.Zone, owner
 	st.opts.Store, st.opts.Takeover, st.opts.Identity = store, takeover, identity
 	st.opts.Logger = log
 	return st, nil
+}
+
+// tunnelMTU derives the tunnel MTU from the pod's route to the internet.
+func tunnelMTU() (int, error) {
+	route, err := wgdev.InternetRouteMTU(wgdev.RouteMTU)
+	if err != nil {
+		return 0, err
+	}
+	return wgdev.TunnelMTU(route)
 }
 
 // options are the gateway's options from the flags.
