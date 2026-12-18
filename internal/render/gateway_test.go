@@ -359,3 +359,13 @@ func TestEndpoints(t *testing.T) {
 		})
 	}
 }
+
+func TestKeySecretOf(t *testing.T) {
+	ds := render.DaemonSet(render.GatewayInputs{Gateway: gateway(), KeySecret: "own-key"})
+	assert.Equal(t, "own-key", render.KeySecretOf(ds))
+	ds.Spec.Template.Spec.Containers[0].Name = "other"
+	assert.Empty(t, render.KeySecretOf(ds))
+	ds.Spec.Template.Spec.Containers[0].Name = "gateway"
+	ds.Spec.Template.Spec.Containers[0].Args = []string{"--gateway-name=main"}
+	assert.Empty(t, render.KeySecretOf(ds))
+}

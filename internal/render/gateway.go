@@ -96,6 +96,9 @@ func KeySecretName(gateway string) string { return gateway + "-key" }
 // RoleBinding (C32).
 func podsName(gateway string) string { return gateway + "-gateway" }
 
+// DaemonSetName is the name of the gateway's DaemonSet.
+func DaemonSetName(gateway string) string { return podsName(gateway) }
+
 func wireGuardServiceName(gateway string) string { return gateway + "-wireguard" }
 
 // objectMeta names an object of gw and gives it the gateway's labels.
@@ -195,6 +198,24 @@ func DaemonSet(in GatewayInputs) *appsv1.DaemonSet {
 	}
 }
 
+const keySecretFlag = "--private-key-secret=" //nolint:gosec // G101: the name of a flag, not a credential
+
+// KeySecretOf returns the name of the Secret the gateway container of ds
+// reads its key from, "" when ds has no such container or flag.
+func KeySecretOf(ds *appsv1.DaemonSet) string {
+	for _, c := range ds.Spec.Template.Spec.Containers {
+		if c.Name != containerName {
+			continue
+		}
+		for _, a := range c.Args {
+			if v, ok := strings.CutPrefix(a, keySecretFlag); ok {
+				return v
+			}
+		}
+	}
+	return ""
+}
+
 // gatewayArgs are the gateway's flags (cmd/gateway). The pod's node, name and
 // IP come from the downward API through the environment.
 func gatewayArgs(in GatewayInputs) []string {
@@ -210,7 +231,7 @@ func gatewayArgs(in GatewayInputs) []string {
 		"--node-name=$(NODE_NAME)",
 		"--pod-name=$(POD_NAME)",
 		"--pod-ip=$(POD_IP)",
-		"--private-key-secret=" + in.KeySecret,
+		keySecretFlag + in.KeySecret,
 		"--tunnel-address=" + spec.TunnelAddress,
 		"--state-key=" + stateKey,
 		"--peer-idle-timeout=" + deref(spec.PeerIdleTimeout).Duration.String(),

@@ -743,3 +743,57 @@ func TestChangedGeneratedKeyIsNotUsed(t *testing.T) { // Review Focus 3, the mai
 		condition(c, gatewayOf(c, ns), v1alpha1.ConditionKeyReady, metav1.ConditionTrue, v1alpha1.ReasonKeyReady)
 	})
 }
+
+func TestRemovedSecretRefGeneratesAKey(t *testing.T) {
+	ns := newNamespace(t)
+	startStatus(t, ns, nil)
+	r := mustKey(t)
+	create(t, &corev1.Secret{Namespace: ns, Name: "own-key", Data: keyData(r)})
+	gw := newGateway(ns, nextNodePort())
+	gw.Spec.PrivateKeySecretRef = &corev1.LocalObjectReference{Name: "own-key"}
+	create(t, gw)
+	eventually(t, func(c *assert.CollectT) {
+		cur := gatewayOf(c, ns)
+		assert.Equal(c, r.PublicKey().String(), cur.Status.PublicKey)
+		assert.True(c, get(c, ns, "main-gateway", &appsv1.DaemonSet{}))
+	})
+
+	updateGateway(t, ns, func(gw *v1alpha1.DialinGateway) { gw.Spec.PrivateKeySecretRef = nil })
+	var secret corev1.Secret
+	eventuallyWithin(t, 5*time.Second, func(c *assert.CollectT) {
+		cur := gatewayOf(c, ns)
+		condition(c, cur, v1alpha1.ConditionKeyReady, metav1.ConditionTrue, v1alpha1.ReasonKeyReady)
+		require.True(c, get(c, ns, "main-key", &secret))
+		ownedBy(c, cur, &secret)
+		q, err := wgdev.ParsePrivateKey(string(secret.Data["privateKey"]))
+		require.NoError(c, err)
+		assert.NotEqual(c, r.PublicKey().String(), q.PublicKey().String())
+		assert.Equal(c, q.PublicKey().String(), cur.Status.PublicKey)
+		var ds appsv1.DaemonSet
+		require.True(c, get(c, ns, "main-gateway", &ds))
+		assert.Contains(c, ds.Spec.Template.Spec.Containers[0].Args, "--private-key-secret=main-key")
+	})
+}
+
+func TestRestoredSecretRefSwitchesBack(t *testing.T) {
+	ns, _, _, p := readyWithGeneratedKey(t)
+	r := mustKey(t)
+	create(t, &corev1.Secret{Namespace: ns, Name: "own-key", Data: keyData(r)})
+
+	updateGateway(t, ns, func(gw *v1alpha1.DialinGateway) {
+		gw.Spec.PrivateKeySecretRef = &corev1.LocalObjectReference{Name: "own-key"}
+	})
+	eventuallyWithin(t, 5*time.Second, func(c *assert.CollectT) {
+		assert.Equal(c, r.PublicKey().String(), gatewayOf(c, ns).Status.PublicKey)
+		var ds appsv1.DaemonSet
+		require.True(c, get(c, ns, "main-gateway", &ds))
+		assert.Contains(c, ds.Spec.Template.Spec.Containers[0].Args, "--private-key-secret=own-key")
+	})
+
+	updateGateway(t, ns, func(gw *v1alpha1.DialinGateway) { gw.Spec.PrivateKeySecretRef = nil })
+	eventuallyWithin(t, 5*time.Second, func(c *assert.CollectT) {
+		cur := gatewayOf(c, ns)
+		condition(c, cur, v1alpha1.ConditionKeyReady, metav1.ConditionTrue, v1alpha1.ReasonKeyReady)
+		assert.Equal(c, p.PublicKey().String(), cur.Status.PublicKey)
+	})
+}

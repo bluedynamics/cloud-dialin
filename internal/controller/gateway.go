@@ -483,10 +483,14 @@ func (r *GatewayReconciler) key(ctx context.Context, gw *v1alpha1.DialinGateway)
 	if !generated {
 		name = gw.Spec.PrivateKeySecretRef.Name
 	}
+	remembered, rerr := r.remembersGeneratedKey(ctx, gw)
+	if rerr != nil {
+		return name, none, false, rerr
+	}
 	var s corev1.Secret
 	err := r.Reader.Get(ctx, types.NamespacedName{Namespace: gw.Namespace, Name: name}, &s)
 	switch {
-	case apierrors.IsNotFound(err) && generated && gw.Status.PublicKey != "":
+	case apierrors.IsNotFound(err) && remembered:
 		// status.publicKey is the memory that a key existed: a new key would
 		// break every remote's config (C47).
 		setCondition(gw, v1alpha1.ConditionKeyReady, metav1.ConditionFalse, v1alpha1.ReasonGeneratedKeyMissing,
@@ -522,10 +526,31 @@ func (r *GatewayReconciler) key(ctx context.Context, gw *v1alpha1.DialinGateway)
 		return name, none, false, nil
 	}
 	if generated {
-		return r.guardGeneratedKey(ctx, gw, &s, key)
+		return r.guardGeneratedKey(ctx, gw, &s, key, remembered)
 	}
 	setKeyReady(gw, name)
 	return name, key, true, nil
+}
+
+// remembersGeneratedKey reports whether status.publicKey is the public key of
+// a key generated into <gateway>-key: it is when the gateway's pods read that
+// Secret, or when there are no pods yet. After privateKeySecretRef is removed
+// the pods still name the referenced Secret, and status.publicKey is the
+// referenced key's: the generated path then behaves as without a guard.
+func (r *GatewayReconciler) remembersGeneratedKey(ctx context.Context, gw *v1alpha1.DialinGateway) (bool, error) {
+	if gw.Spec.PrivateKeySecretRef != nil || gw.Status.PublicKey == "" {
+		return false, nil
+	}
+	var ds appsv1.DaemonSet
+	err := r.Client.Get(ctx, types.NamespacedName{Namespace: gw.Namespace, Name: render.DaemonSetName(gw.Name)}, &ds)
+	if apierrors.IsNotFound(err) {
+		return true, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read DaemonSet: %w", err)
+	}
+	used := render.KeySecretOf(&ds)
+	return used == "" || used == render.KeySecretName(gw.Name), nil
 }
 
 // guardGeneratedKey decides whether the generated Secret s, which holds key,
@@ -533,19 +558,19 @@ func (r *GatewayReconciler) key(ctx context.Context, gw *v1alpha1.DialinGateway)
 // when its public key differs from status.publicKey. A Secret without a
 // controller, restored from a backup, is adopted.
 func (r *GatewayReconciler) guardGeneratedKey(ctx context.Context, gw *v1alpha1.DialinGateway, s *corev1.Secret,
-	key wgdev.PrivateKey) (string, wgdev.PrivateKey, bool, error) {
+	key wgdev.PrivateKey, remembered bool) (string, wgdev.PrivateKey, bool, error) {
 	var none wgdev.PrivateKey
 	name := s.Name
 	owner := metav1.GetControllerOf(s)
 	if owner != nil && owner.UID != gw.UID {
 		setCondition(gw, v1alpha1.ConditionKeyReady, metav1.ConditionFalse, v1alpha1.ReasonSecretNotOwned,
-			fmt.Sprintf("Secret %s is controlled by %s %s, UID %s, not by this gateway. "+
-				"It may belong to a deleted gateway of the same name; the garbage collector removes it, "+
-				"and the gateway then generates its key.", name, owner.Kind, owner.Name, owner.UID))
+			fmt.Sprintf("Secret %s is controlled by %s %s, UID %s, not by this gateway, which does not use it. "+
+				"If that owner was deleted, the garbage collector deletes the Secret and the gateway then continues.",
+				name, owner.Kind, owner.Name, owner.UID))
 		return name, none, false, nil
 	}
 	public := key.PublicKey().String()
-	if want := gw.Status.PublicKey; want != "" && want != public {
+	if want := gw.Status.PublicKey; remembered && want != public {
 		setCondition(gw, v1alpha1.ConditionKeyReady, metav1.ConditionFalse, v1alpha1.ReasonGeneratedKeyChanged,
 			fmt.Sprintf("Secret %s holds the key with public key %s, but the gateway's key has public key %s. "+
 				"Restore the Secret with the key of %s, or delete the gateway and create it again for a new key, "+
