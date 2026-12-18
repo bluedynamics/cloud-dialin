@@ -75,7 +75,7 @@ tests:
       - equal: {path: "spec.groups[0].name", value: cloud-dialin-availability}
       - equal: {path: "spec.groups[0].interval", value: 5m}
       - equal: {path: "spec.groups[0].rules[0].record", value: "dialin_site:ready:avg5m"}
-      - equal: {path: "spec.groups[0].rules[0].expr", value: "avg_over_time(dialin_site_ready[5m])"}
+      - equal: {path: "spec.groups[0].rules[0].expr", value: "max by (namespace, gateway, site) (avg_over_time(dialin_site_ready[5m]))"}
       - equal: {path: "spec.groups[0].rules[1].record", value: "dialin_site:availability:ratio_1d"}
       - equal: {path: "spec.groups[0].rules[1].expr", value: "avg_over_time(dialin_site:ready:avg5m[1d])"}
       - equal: {path: "spec.groups[0].rules[2].record", value: "dialin_site:availability:ratio_7d"}
@@ -84,17 +84,17 @@ tests:
       - equal: {path: "spec.groups[1].name", value: cloud-dialin-alerts}
       - lengthEqual: {path: "spec.groups[1].rules", count: 4}
       - equal: {path: "spec.groups[1].rules[0].alert", value: DialinSiteDown}
-      - equal: {path: "spec.groups[1].rules[0].expr", value: 'dialin_site_condition{condition="Ready"} == 0'}
+      - equal: {path: "spec.groups[1].rules[0].expr", value: 'max by (namespace, gateway, site, reason) (dialin_site_condition{condition="Ready"}) == 0'}
       - equal: {path: "spec.groups[1].rules[0].for", value: 2m}
       - equal: {path: "spec.groups[1].rules[0].labels.severity", value: critical}
       - equal: {path: "spec.groups[1].rules[1].alert", value: DialinSiteNotZoneRedundant}
-      - equal: {path: "spec.groups[1].rules[1].expr", value: "dialin_site_zones < 2"}
+      - equal: {path: "spec.groups[1].rules[1].expr", value: "max by (namespace, gateway, site) (dialin_site_zones) < 2"}
       - equal: {path: "spec.groups[1].rules[1].for", value: 15m}
       - equal: {path: "spec.groups[1].rules[2].alert", value: DialinGatewayServerGone}
-      - equal: {path: "spec.groups[1].rules[2].expr", value: "dialin_gateway_member_up == 0"}
+      - equal: {path: "spec.groups[1].rules[2].expr", value: "max by (namespace, gateway, node) (dialin_gateway_member_up) == 0"}
       - equal: {path: "spec.groups[1].rules[2].for", value: 5m}
       - equal: {path: "spec.groups[1].rules[3].alert", value: DialinDuplicateIdentity}
-      - equal: {path: "spec.groups[1].rules[3].expr", value: "dialin_peer_held_pods > 1"}
+      - equal: {path: "spec.groups[1].rules[3].expr", value: "max by (namespace, gateway, site, peer) (dialin_peer_held_pods) > 1"}
       - equal: {path: "spec.groups[1].rules[3].labels.severity", value: warning}
   - it: leaves out a disabled alert
     template: templates/prometheusrule.yaml

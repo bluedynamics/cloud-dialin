@@ -82,7 +82,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "dialin_site_ready{namespace=~\"$namespace\", gateway=~\"$gateway\"}",
+          "expr": "max by (namespace, gateway, site) (dialin_site_ready{namespace=~\"$namespace\", gateway=~\"$gateway\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -92,7 +92,7 @@
         },
         {
           "refId": "B",
-          "expr": "sum by (namespace, gateway, site) (dialin_peer_held_pods{namespace=~\"$namespace\", gateway=~\"$gateway\"} >= 1)",
+          "expr": "sum by (namespace, gateway, site) (dialin_peer_held_pods{namespace=~\"$namespace\", gateway=~\"$gateway\"} >= bool 1)",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -112,7 +112,7 @@
         },
         {
           "refId": "D",
-          "expr": "dialin_site_zones{namespace=~\"$namespace\", gateway=~\"$gateway\"}",
+          "expr": "max by (namespace, gateway, site) (dialin_site_zones{namespace=~\"$namespace\", gateway=~\"$gateway\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -152,7 +152,7 @@
         },
         {
           "refId": "H",
-          "expr": "dialin_site_condition{namespace=~\"$namespace\", gateway=~\"$gateway\", condition=\"Ready\"}",
+          "expr": "max by (namespace, gateway, site, reason) (dialin_site_condition{namespace=~\"$namespace\", gateway=~\"$gateway\", condition=\"Ready\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -400,7 +400,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "dialin_site_ready{namespace=~\"$namespace\", gateway=~\"$gateway\"}",
+          "expr": "max by (namespace, gateway, site) (dialin_site_ready{namespace=~\"$namespace\", gateway=~\"$gateway\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"

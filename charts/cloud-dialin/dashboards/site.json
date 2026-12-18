@@ -100,7 +100,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "dialin_site_ready{namespace=~\"$namespace\", gateway=~\"$gateway\", site=~\"$site\"}",
+          "expr": "max by (namespace, gateway, site) (dialin_site_ready{namespace=~\"$namespace\", gateway=~\"$gateway\", site=~\"$site\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -132,7 +132,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "dialin_site_zones{namespace=~\"$namespace\", gateway=~\"$gateway\", site=~\"$site\"}",
+          "expr": "max by (namespace, gateway, site) (dialin_site_zones{namespace=~\"$namespace\", gateway=~\"$gateway\", site=~\"$site\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"

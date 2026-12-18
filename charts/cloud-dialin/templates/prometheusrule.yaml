@@ -13,12 +13,15 @@ metadata:
 spec:
   groups:
     {{- /* The 5 minute average first: a 30 day rule then reads 8,640 points a
-    series, not one a scrape, and a scrape gap leaves a hole, not a zero. */}}
+    series, not one a scrape, and a scrape gap leaves a hole, not a zero. Every
+    rule folds the controller pods' series to the metric's own identity labels
+    (max: only the leader exports), so a rollout or leader change does not
+    split a site into partial series or restart an alert's "for". */}}
     - name: cloud-dialin-availability
       interval: 5m
       rules:
         - record: dialin_site:ready:avg5m
-          expr: avg_over_time(dialin_site_ready[5m])
+          expr: max by (namespace, gateway, site) (avg_over_time(dialin_site_ready[5m]))
         - record: dialin_site:availability:ratio_1d
           expr: avg_over_time(dialin_site:ready:avg5m[1d])
         - record: dialin_site:availability:ratio_7d
@@ -30,7 +33,7 @@ spec:
       rules:
         {{- if $alerts.siteDown.enabled }}
         - alert: DialinSiteDown
-          expr: dialin_site_condition{condition="Ready"} == 0
+          expr: max by (namespace, gateway, site, reason) (dialin_site_condition{condition="Ready"}) == 0
           for: {{ $alerts.siteDown.for }}
           labels:
             severity: {{ $alerts.siteDown.severity }}
@@ -39,7 +42,7 @@ spec:
         {{- end }}
         {{- if $alerts.siteNotZoneRedundant.enabled }}
         - alert: DialinSiteNotZoneRedundant
-          expr: dialin_site_zones < 2
+          expr: max by (namespace, gateway, site) (dialin_site_zones) < 2
           for: {{ $alerts.siteNotZoneRedundant.for }}
           labels:
             severity: {{ $alerts.siteNotZoneRedundant.severity }}
@@ -48,7 +51,7 @@ spec:
         {{- end }}
         {{- if $alerts.gatewayServerGone.enabled }}
         - alert: DialinGatewayServerGone
-          expr: dialin_gateway_member_up == 0
+          expr: max by (namespace, gateway, node) (dialin_gateway_member_up) == 0
           for: {{ $alerts.gatewayServerGone.for }}
           labels:
             severity: {{ $alerts.gatewayServerGone.severity }}
@@ -57,7 +60,7 @@ spec:
         {{- end }}
         {{- if $alerts.duplicateIdentity.enabled }}
         - alert: DialinDuplicateIdentity
-          expr: dialin_peer_held_pods > 1
+          expr: max by (namespace, gateway, site, peer) (dialin_peer_held_pods) > 1
           for: {{ $alerts.duplicateIdentity.for }}
           labels:
             severity: {{ $alerts.duplicateIdentity.severity }}
