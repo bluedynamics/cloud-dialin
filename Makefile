@@ -148,7 +148,7 @@ pregate: kind ## Run the restart-recovery pre-gate with the spike gateway in the
 
 # The e2e tests of package e2e/restart (build tag restart), by target.
 E2E_RESTART_TESTS = TestRestart
-E2E_DATAPLANE_TESTS = TestService|TestIsolation|TestDrain|TestNodeOutage
+E2E_DATAPLANE_TESTS = TestService|TestIsolation|TestDrain|TestNodeOutage|TestLargeDownload
 E2E_CONTROLLER_TESTS = TestChanging|TestCallers|TestSiteStatus
 E2E_SLICE_TESTS = TestContainerRestart|TestTwoSlices
 
@@ -167,7 +167,7 @@ test-restart: kind lint-e2e docker-build docker-build-gateway e2e-remote-image #
 	$(call e2e-go-test,$(E2E_RESTART_TESTS),40m)
 
 .PHONY: test-dataplane
-test-dataplane: kind lint-e2e docker-build docker-build-gateway e2e-remote-image ## Run the data-plane tests (Service, isolation, drain, node outage) in the CNI=kindnet|cilium cluster.
+test-dataplane: kind lint-e2e docker-build docker-build-gateway e2e-remote-image ## Run the data-plane tests (Service, isolation, drain, node outage, large download) in the CNI=kindnet|cilium cluster.
 	$(call e2e-go-test,$(E2E_DATAPLANE_TESTS),30m)
 
 .PHONY: test-controller

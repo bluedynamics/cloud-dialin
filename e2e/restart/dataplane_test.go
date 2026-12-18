@@ -88,6 +88,40 @@ func TestServiceReachesSite(t *testing.T) {
 	}
 }
 
+// largeFile is the file of a known pattern every remote serves, and
+// largeFileCommand writes the same pattern (see e2e/remote/entrypoint.sh).
+const (
+	largeFile        = "large.bin"
+	largeFileCommand = `yes "cloud-dialin large file" | head -c 2097152`
+)
+
+// TestLargeDownload downloads a 2 MiB file from the remotes through the site
+// and compares it with the same file made in the caller pod. The download
+// fills the remotes' datagrams to the gateway's MSS. Their path loses
+// datagrams over remotePathMTU, so it passes only when the gateway's tunnel
+// MTU keeps them within that.
+func TestLargeDownload(t *testing.T) {
+	h := setup(t)
+	h.waitSiteSlices(t)
+
+	want, err := h.inCaller(t.Context(), "sh", "-c", largeFileCommand+" | sha256sum")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 4; i++ {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		started := time.Now()
+		got, err := h.inCaller(ctx, "sh", "-c", "wget -q -T 20 -O - "+siteURL+largeFile+" | sha256sum")
+		cancel()
+		if err != nil || got != want {
+			h.dumpDiagnostics(t)
+			t.Fatalf("download %d of 4 of %s%s: sha256 %q, error %v; want %q", i, siteURL, largeFile,
+				strings.TrimSpace(got), err, strings.TrimSpace(want))
+		}
+		t.Logf("download %d of 4 of %s%s: 2 MiB in %v", i, siteURL, largeFile, time.Since(started).Round(time.Millisecond))
+	}
+}
+
 // TestIsolation checks from remote A's site network that the tunnel leads to
 // the gateway address alone: it answers a ping, but has no listener on a
 // site port, and forwards nothing to the other remote or into the cluster.

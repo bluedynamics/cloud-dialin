@@ -9,7 +9,11 @@
 # - SITE_BODY (default "remote site"): the text both HTTP servers answer;
 # - ALLOWED_IPS (default GATEWAY_TUNNEL_ADDRESS/32): comma-separated allowed
 #   IPs of the gateway peer. Each gets a route through wg0, so the site
-#   really sends packets for them into the tunnel.
+#   really sends packets for them into the tunnel;
+# - PATH_MTU: the router drops every datagram longer than this that it
+#   forwards to or from eth0, as an internet path that loses fragments does.
+#   A smaller MTU on eth0 would not do: WireGuard does not set "don't
+#   fragment", and kind reassembles the fragments.
 #
 # HTTP servers on the tunnel address: ports 8080 and 8081.
 set -eu
@@ -43,6 +47,10 @@ ip -n site route add default via 192.168.77.1
 sysctl -qw net.ipv4.ip_forward=1
 # No --random: the source port stays as wg picked it when it is free.
 iptables -t nat -A POSTROUTING -s 192.168.77.0/24 -o eth0 -j MASQUERADE
+if [ -n "${PATH_MTU:-}" ]; then
+  iptables -A FORWARD -o eth0 -m length --length "$((PATH_MTU + 1)):65535" -j DROP
+  iptables -A FORWARD -i eth0 -m length --length "$((PATH_MTU + 1)):65535" -j DROP
+fi
 
 # Creating wg0 inside "site" puts its UDP socket there too.
 ip -n site link add wg0 type wireguard
@@ -64,6 +72,9 @@ for prefix in $(echo "$allowed_ips" | tr ',' ' '); do
 done
 
 echo "${SITE_BODY:-remote site}" > /www/index.html
+# A 2 MiB file of a known pattern; TestLargeDownload makes the same in the
+# caller pod. Its download fills the remote's datagrams to the gateway's MSS.
+yes "cloud-dialin large file" | head -c 2097152 > /www/large.bin
 addr="${TUNNEL_ADDRESS%/*}"
 for port in 8080 8081; do
   ip netns exec site httpd -h /www -p "$addr:$port"

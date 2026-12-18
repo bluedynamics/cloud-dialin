@@ -5,7 +5,10 @@
 # attach mode, NodePort SNAT mode, full socket LB and Cilium's WireGuard
 # encryption with node encryption. TCX, SNAT and full socket LB are the
 # defaults with kube-proxy replacement on a recent kernel, so they are not set
-# here. The check at the end verifies them with the other modes.
+# here. The check at the end verifies them with the other modes. The pod MTU
+# is 1400 as on the production target, below the 1500 bytes of the kind
+# network. Cilium sets the pods' routes lower still, so the gateway derives
+# a tunnel MTU below its maximum here.
 # Usage: install-cilium.sh <kind cluster name>
 # HELM names the helm binary; make e2e-cluster passes the Makefile's pinned one.
 set -euo pipefail
@@ -34,7 +37,8 @@ context="kind-${cluster}"
   --set bpf.hostLegacyRouting=false \
   --set encryption.enabled=true \
   --set encryption.type=wireguard \
-  --set encryption.nodeEncryption=true
+  --set encryption.nodeEncryption=true \
+  --set MTU=1400
 
 kubectl --context "${context}" -n kube-system rollout status ds/cilium --timeout=300s
 kubectl --context "${context}" wait --for=condition=Ready nodes --all --timeout=300s

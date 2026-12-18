@@ -88,6 +88,11 @@ const (
 	gatewayTunnelAddress = "10.33.0.1"
 	gatewayTunnelPrefix  = "/24"
 	remoteKeepalive      = "15"
+	// remotePathMTU is the path MTU between the remotes and the cluster, as
+	// measured from a site behind a consumer internet line. The remotes'
+	// WireGuard keeps its default MTU of 1420, so only the gateway's MSS
+	// keeps their datagrams within it.
+	remotePathMTU = "1452"
 	// siteName names the site of remotes A and B, its Service and the prefix
 	// of its EndpointSlices.
 	siteName = "acme"
@@ -524,6 +529,7 @@ func (h *harness) startRemote(t *testing.T, r *remote, gatewayPub wgdev.Key) {
 		"-e", "GATEWAY_TUNNEL_ADDRESS=" + gatewayTunnelAddress,
 		"-e", "KEEPALIVE=" + remoteKeepalive,
 		"-e", "SITE_BODY=" + r.body,
+		"-e", "PATH_MTU=" + remotePathMTU,
 	}
 	if r.allowedIPs != "" {
 		args = append(args, "-e", "ALLOWED_IPS="+r.allowedIPs)
