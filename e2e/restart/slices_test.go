@@ -102,6 +102,10 @@ func TestContainerRestartInPlace(t *testing.T) {
 	require.Equal(t, epslices.LabelValue(oldHolder), before.Labels[epslices.LabelPod],
 		"the slice carries the identity of the start that holds the Lease")
 	t.Logf("before the kill: slice %s of identity %s, pod %s at %s", before.Name, oldHolder, pod.Name, pod.Status.PodIP)
+	// A new peer is saved at the next 5 s check, and a kill skips the save at shutdown: wait until remote A is listed.
+	p := h.waitHandshakeYoungerThan(t, 10*time.Second, 130*time.Second)
+	h.waitAddressStateListsPeer(t, p)
+	t.Logf("before the kill: remote A listed in the address state with handshake %s", clock(p.LastHandshake))
 
 	stop := h.startCalls(t)
 	killedAt := time.Now()
