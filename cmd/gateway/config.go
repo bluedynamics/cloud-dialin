@@ -157,6 +157,9 @@ func parseConfig(args []string) (config, error) {
 	if err := checkLeaseFlags(c.leaseDuration, c.leaseRenewInterval); err != nil {
 		return config{}, err
 	}
+	if err := checkProbeFlags(c.probeInterval, c.probeTimeout); err != nil {
+		return config{}, err
+	}
 	return c, nil
 }
 
@@ -179,6 +182,24 @@ func checkLeaseFlags(duration, renewInterval time.Duration) error {
 	if renewInterval > duration/3 {
 		return fmt.Errorf("invalid --lease-renew-interval %s: must be at most a third of --lease-duration %s",
 			renewInterval, duration)
+	}
+	return nil
+}
+
+// checkProbeFlags applies internal/validate's timing rules to the probe flags,
+// so a pod started by hand fails the way the API would refuse the spec. An
+// interval below 1 s would have the pod probe back to back; a timeout of 0 s
+// or less would fail every probe at once, and one that is not below the
+// interval lets probes of a port overlap.
+func checkProbeFlags(interval, timeout time.Duration) error {
+	if interval < time.Second {
+		return fmt.Errorf("invalid --probe-interval %s: must be at least 1s", interval)
+	}
+	if timeout <= 0 {
+		return fmt.Errorf("invalid --probe-timeout %s: must be a positive duration", timeout)
+	}
+	if timeout >= interval {
+		return fmt.Errorf("invalid --probe-timeout %s: must be below --probe-interval %s", timeout, interval)
 	}
 	return nil
 }

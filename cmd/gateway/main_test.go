@@ -32,6 +32,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -974,4 +975,34 @@ func httpStatus(u string) int {
 	}
 	_ = resp.Body.Close()
 	return resp.StatusCode
+}
+
+// TestProbeFlagsAreChecked checks that the gateway refuses the probe flags the
+// API refuses, so a pod started by hand fails the way the spec would.
+func TestProbeFlagsAreChecked(t *testing.T) {
+	required := []string{
+		"--gateway-name=gw", "--namespace=ns", "--node-name=n", "--pod-name=p",
+		"--pod-ip=10.42.0.7", "--private-key-secret=key",
+	}
+	for _, tc := range []struct {
+		name    string
+		flags   []string
+		wantErr string
+	}{
+		{"interval below 1s", []string{"--probe-interval=500ms"}, "invalid --probe-interval 500ms"},
+		{"zero timeout", []string{"--probe-timeout=0s"}, "invalid --probe-timeout 0s"},
+		{"timeout equal to the interval", []string{"--probe-interval=2s", "--probe-timeout=2s"},
+			"invalid --probe-timeout 2s"},
+		{"timeout above the interval", []string{"--probe-interval=2s", "--probe-timeout=3s"}, "invalid --probe-timeout 3s"},
+		{"the defaults", []string{"--probe-interval=5s", "--probe-timeout=2s"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := parseConfig(append(slices.Clone(required), tc.flags...))
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tc.wantErr)
+		})
+	}
 }
