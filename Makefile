@@ -130,9 +130,9 @@ e2e-remote-image: ## Build the NAT'd remote image used by the e2e tests.
 	$(CONTAINER_TOOL) build -t $(REMOTE_IMG) e2e/remote
 
 .PHONY: e2e-cluster
-e2e-cluster: kind ## Create the kind cluster for CNI=kindnet|cilium, install cert-manager and load the local images.
+e2e-cluster: kind helm ## Create the kind cluster for CNI=kindnet|cilium, install cert-manager and load the local images.
 	$(KIND) create cluster --name $(KIND_CLUSTER) --image $(KIND_NODE_IMAGE) --config e2e/setup/kind-$(CNI).yaml
-	if [ "$(CNI)" = cilium ]; then CILIUM_VERSION=$(CILIUM_VERSION) e2e/setup/install-cilium.sh $(KIND_CLUSTER); fi
+	if [ "$(CNI)" = cilium ]; then CILIUM_VERSION=$(CILIUM_VERSION) HELM="$(HELM)" e2e/setup/install-cilium.sh $(KIND_CLUSTER); fi
 	CERT_MANAGER_VERSION=$(CERT_MANAGER_VERSION) e2e/setup/install-cert-manager.sh $(KIND_CLUSTER)
 	for img in $(GATEWAY_IMG) $(PREGATE_IMG); do \
 		if $(CONTAINER_TOOL) image inspect $$img >/dev/null 2>&1; then \

@@ -7,16 +7,18 @@
 # defaults with kube-proxy replacement on a recent kernel, so they are not set
 # here. The check at the end verifies them with the other modes.
 # Usage: install-cilium.sh <kind cluster name>
+# HELM names the helm binary; make e2e-cluster passes the Makefile's pinned one.
 set -euo pipefail
 
 cluster="${1:?usage: $0 <kind cluster name>}"
 version="${CILIUM_VERSION:-1.20.2}"
+helm="${HELM:-helm}"
 context="kind-${cluster}"
 
 # bpf.hostLegacyRouting=false states the intent. Cilium falls back to legacy
 # host routing on its own when a prerequisite is missing; the check below
 # catches that.
-helm upgrade --install cilium cilium \
+"${helm}" upgrade --install cilium cilium \
   --repo https://helm.cilium.io \
   --version "${version}" \
   --kube-context "${context}" \
