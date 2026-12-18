@@ -381,27 +381,28 @@ func TestKeyWithATrailingNewline(t *testing.T) {
 
 // TestParsesTheRenderedFlags checks that the pod accepts the flags the
 // controller renders for a gateway with the CRD's defaults, as the API server
-// applied them. parseConfig exits on a flag it does not know (ExitOnError), so
-// such a flag ends the whole test binary with "flag provided but not
-// defined", and leaves envtest's processes behind.
+// applied them. A flag the pod does not know makes parseConfig return an error,
+// so the case fails alone.
 func TestParsesTheRenderedFlags(t *testing.T) {
 	for _, tc := range []struct {
 		lb       bool
 		stateKey string
 	}{{false, stateKeyAddress}, {true, stateKeyNode}} {
-		f := newFixture(t, tc.lb, "unused")
-		ds := render.DaemonSet(render.GatewayInputs{Gateway: f.gw, KeySecret: render.KeySecretName(f.gw.Name)})
-		downward := strings.NewReplacer("$(NODE_NAME)", testNode, "$(POD_NAME)", testPod, "$(POD_IP)", "10.42.0.7")
-		rendered := ds.Spec.Template.Spec.Containers[0].Args
-		args := make([]string, 0, len(rendered))
-		for _, a := range rendered {
-			args = append(args, downward.Replace(a))
-		}
-		c, err := parseConfig(args)
-		require.NoError(t, err, "load balancer: %t", tc.lb)
-		assert.Equal(t, tc.stateKey, c.stateKey)
-		assert.Equal(t, render.KeySecretName(f.gw.Name), c.privateKeySecret)
-		assert.Equal(t, f.gw.Namespace, c.namespace)
+		t.Run(fmt.Sprintf("load balancer %t", tc.lb), func(t *testing.T) {
+			f := newFixture(t, tc.lb, "unused")
+			ds := render.DaemonSet(render.GatewayInputs{Gateway: f.gw, KeySecret: render.KeySecretName(f.gw.Name)})
+			downward := strings.NewReplacer("$(NODE_NAME)", testNode, "$(POD_NAME)", testPod, "$(POD_IP)", "10.42.0.7")
+			rendered := ds.Spec.Template.Spec.Containers[0].Args
+			args := make([]string, 0, len(rendered))
+			for _, a := range rendered {
+				args = append(args, downward.Replace(a))
+			}
+			c, err := parseConfig(args)
+			require.NoError(t, err, "load balancer: %t", tc.lb)
+			assert.Equal(t, tc.stateKey, c.stateKey)
+			assert.Equal(t, render.KeySecretName(f.gw.Name), c.privateKeySecret)
+			assert.Equal(t, f.gw.Namespace, c.namespace)
+		})
 	}
 }
 

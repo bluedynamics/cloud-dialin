@@ -62,9 +62,16 @@ type config struct {
 	logLevel              slog.Level
 }
 
-// parseConfig parses args (without the program name). It follows
-// flag.ExitOnError: --help prints the usage and exits 0, a bad flag exits 2.
-// A missing required flag is returned as an error naming the flag.
+// errBadFlags marks an error of the flag parser. The FlagSet has already
+// written it and the usage to stderr, so main must not print it again.
+var errBadFlags = errors.New("bad flags")
+
+// parseConfig parses args (without the program name). It returns the parser's
+// errors instead of exiting, so a test of a bad flag fails alone and does not
+// end the test binary, which would leave envtest's processes behind. --help
+// returns flag.ErrHelp, a bad flag an error that matches errBadFlags; the
+// FlagSet has printed both. A missing required flag or an invalid value is
+// returned as an error naming the flag, unprinted.
 func parseConfig(args []string) (config, error) {
 	var (
 		c          config
@@ -72,7 +79,7 @@ func parseConfig(args []string) (config, error) {
 		logLevel   string
 		peerDetail bool
 	)
-	fs := flag.NewFlagSet("gateway", flag.ExitOnError)
+	fs := flag.NewFlagSet("gateway", flag.ContinueOnError)
 	fs.StringVar(&c.gatewayName, "gateway-name", "", "Name of the DialinGateway the pod serves (required).")
 	fs.StringVar(&c.namespace, "namespace", "", "Namespace of the gateway and its sites (required).")
 	fs.StringVar(&c.nodeName, "node-name", "", "Name of the node this gateway runs on (required).")
@@ -111,8 +118,12 @@ func parseConfig(args []string) (config, error) {
 	fs.BoolVar(&peerDetail, "metrics-peer-detail", true,
 		"Export the metrics that carry a peer label; false drops them to keep the series count down.")
 	fs.StringVar(&logLevel, "log-level", "info", "Log level: debug, info, warn or error.")
-	// ExitOnError exits inside Parse, so the error is always nil here.
-	_ = fs.Parse(args)
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return config{}, err
+		}
+		return config{}, fmt.Errorf("%w: %w", errBadFlags, err)
+	}
 
 	for _, r := range []struct{ flag, value string }{
 		{"gateway-name", c.gatewayName},

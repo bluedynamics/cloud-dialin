@@ -22,6 +22,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"flag"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -82,7 +83,12 @@ var applyRetry = 5 * time.Second
 
 func main() {
 	cfg, err := parseConfig(os.Args[1:])
-	if err != nil {
+	switch {
+	case errors.Is(err, flag.ErrHelp):
+		os.Exit(0)
+	case errors.Is(err, errBadFlags):
+		os.Exit(2)
+	case err != nil:
 		fmt.Fprintln(os.Stderr, "gateway:", err)
 		os.Exit(2)
 	}
