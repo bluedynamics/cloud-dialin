@@ -9,6 +9,7 @@ tests:
     asserts:
       - equal: {path: metadata.name, value: cloud-dialin-controller}
       - equal: {path: spec.minAvailable, value: 1}
+      - equal: {path: spec.unhealthyPodEvictionPolicy, value: AlwaysAllow}
       - equal:
           path: spec.selector.matchLabels
           value:
