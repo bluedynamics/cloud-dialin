@@ -20,7 +20,7 @@ Each peer has its own handshake, session keys, endpoint, and timers.
 In WireGuard terms, a tunnel is one peer on a device.
 
 Each gateway pod runs one Go process with one WireGuard device.
-Every peer of every site that uses the gateway is configured on that device.
+The gateway configures every peer of every site that uses it on that device.
 A kernel WireGuard configuration with many `[Peer]` sections has the same shape.
 
 The reason for a single device is the remote side.
@@ -45,7 +45,7 @@ The *TUN* is the plaintext side, where decrypted IP packets come out and outgoin
 Most WireGuard setups use a kernel TUN interface for the plaintext side.
 Creating one needs the `NET_ADMIN` capability.
 Decrypted packets then enter the kernel's network stack with its routes and forwarding rules.
-Whatever reaches the interface can be routed onward.
+Whatever reaches the interface can travel onward.
 Isolation then depends on firewall rules being complete.
 
 cloud-dialin replaces the kernel interface with the `tun/netstack` package that ships with wireguard-go.
@@ -54,7 +54,7 @@ The gateway process gets a private network that exists only in its own memory.
 Its own address in that network is the gateway's tunnel address, for example `10.33.0.1`.
 The only other addresses in it are the tunnel addresses of the peers.
 The process uses this network through Go calls such as `DialContext`.
-No network interface, no route, and no privilege is involved.
+The call needs no network interface, no route, and no privilege.
 
 (data-plane-call)=
 
@@ -113,7 +113,7 @@ This construction has two visible effects.
 The remote sees every call arrive from the gateway's tunnel address.
 It cannot tell callers apart by their address.
 The cluster decides which workloads may call a site, before a call reaches the proxy.
-Timeouts and TCP keepalives also apply to each of the two connections separately.
+Timeouts and TCP keepalives also apply to each of the two connections.
 
 (data-plane-isolation)=
 
@@ -130,7 +130,7 @@ Consider what happens when a peer sends something unexpected.
   It does not forward packets and drops this one.
 - **Peer A opens a connection to the gateway address `10.33.0.1`.**
   Nothing listens in gVisor.
-  The connection is refused.
+  The gateway refuses the connection.
 - **Peer A tries to reach the cluster.**
   gVisor is a separate network stack with no route to the pod's real network.
   The only link between the two is the proxy.
@@ -212,19 +212,19 @@ Kernel forwarding with DNAT carries any protocol.
 **Testability.**
 The whole data path runs inside a Go test.
 Two devices connect through an in-memory bind.
-Isolation, proxying, and reconfiguration are tested without root, a kernel module, or a cluster.
+Tests of isolation, proxying, and reconfiguration need no root, no kernel module, and no cluster.
 This was a main reason for the choice.
 
 (data-plane-alternatives)=
 
 ## Alternatives
 
-Two other constructions were considered.
+The design considered two other constructions.
 
 **Kernel WireGuard in the pod with nftables.**
 This construction runs a kernel device in the pod's network namespace.
 DNAT rules map the ports, and a default-deny policy blocks all other forwarding.
-It is faster and forwards any protocol.
+This construction is faster and forwards any protocol.
 It needs `NET_ADMIN` and the WireGuard kernel module on every gateway node.
 Its isolation depends on the rules, which only an end-to-end test can prove.
 
