@@ -23,12 +23,14 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
+// The immutability rules sit on the spec, which always exists, because a
+// rule on an optional field does not run when the field is added or
+// removed.
+
 // DialinGatewaySpec is a WireGuard dial-in gateway: one pod on each node
 // nodeSelector matches, behind one UDP Service that remote sites dial.
-// tunnelAddress and service.type are immutable. The rules sit on the spec,
-// which always exists, because a rule on an optional field does not run
-// when the field is added or removed; an unset service.type counts as its
-// default, NodePort.
+// tunnelAddress and service.type are immutable. An unset service.type
+// counts as its default, NodePort.
 // +kubebuilder:validation:XValidation:rule="self.tunnelAddress == oldSelf.tunnelAddress",message="tunnelAddress is immutable; delete the gateway and create it again to change it",fieldPath=".tunnelAddress"
 // +kubebuilder:validation:XValidation:rule="(has(self.service) && has(self.service.type) ? self.service.type : 'NodePort') == (has(oldSelf.service) && has(oldSelf.service.type) ? oldSelf.service.type : 'NodePort')",message="service.type is immutable; delete the gateway and create it again to change it",fieldPath=".service.type"
 type DialinGatewaySpec struct {
@@ -47,10 +49,13 @@ type DialinGatewaySpec struct {
 	// +kubebuilder:default="topology.kubernetes.io/zone"
 	ZoneLabel *string `json:"zoneLabel,omitempty"`
 
+	// The gateway pods take the address as a flag at start, so it cannot
+	// change.
+
 	// tunnelAddress is the gateway's tunnel address and, by its prefix, the
 	// tunnel subnet: an IPv4 CIDR with a prefix length of at most 30, for
-	// example 10.33.0.1/24. It is immutable: the gateway pods take it as a
-	// flag at start. To change it, delete the gateway and create it again.
+	// example 10.33.0.1/24. It is immutable. To change it, delete the
+	// gateway and create it again.
 	// +required
 	// +kubebuilder:validation:MaxLength=18
 	// +kubebuilder:validation:XValidation:rule="isCIDR(self) && cidr(self).ip().family() == 4 && cidr(self).prefixLength() <= 30",message="must be an IPv4 CIDR with a prefix length of at most 30, for example 10.33.0.1/24"
@@ -115,11 +120,12 @@ type DialinGatewaySpec struct {
 // GatewayService is the UDP Service of a gateway. It always has
 // externalTrafficPolicy Local.
 type GatewayService struct {
-	// type of the Service, NodePort or LoadBalancer. It is immutable: the
-	// gateway pods key their address state by public address behind a
+	// The gateway pods key their address state by public address behind a
 	// NodePort and by node behind a LoadBalancer, and take that choice as a
-	// flag at start. To change the type, delete the gateway and create it
-	// again.
+	// flag at start.
+
+	// type of the Service, NodePort or LoadBalancer. It is immutable. To
+	// change the type, delete the gateway and create it again.
 	// +optional
 	// +kubebuilder:validation:Enum=NodePort;LoadBalancer
 	// +kubebuilder:default=NodePort
@@ -157,8 +163,9 @@ type PortRange struct {
 // ProbeSpec configures the probes of the sites' ports. Its durations are
 // positive, written like 5s or 1m30s.
 type ProbeSpec struct {
-	// interval between two probes of a port, at least 1s: the prober looks
-	// for due probes once a second.
+	// The prober looks for due probes once a second.
+
+	// interval between two probes of a port, at least 1s.
 	// +optional
 	// +kubebuilder:default="5s"
 	// +kubebuilder:validation:Type=string
@@ -193,9 +200,11 @@ type MemberLeaseSpec struct {
 	// +kubebuilder:validation:XValidation:rule="duration(self) > duration('0s')",message="must be a positive duration"
 	Duration *metav1.Duration `json:"duration,omitempty"`
 
-	// renewInterval is how often the pod renews the Lease: at least 1s, so
-	// that the pods and the controller do not call the API server back to
-	// back, and at most a third of the duration.
+	// The lower limit keeps the pods and the controller from calling the API
+	// server back to back.
+
+	// renewInterval is how often the pod renews the Lease: at least 1s and
+	// at most a third of the duration.
 	// +optional
 	// +kubebuilder:default="2s"
 	// +kubebuilder:validation:Type=string
@@ -289,6 +298,9 @@ type GatewayEndpoint struct {
 	DuplicateAddress bool `json:"duplicateAddress,omitempty"`
 }
 
+// The limit keeps the names of the gateway's objects valid: the longest,
+// the Service <name>-wireguard, adds 10 characters.
+
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=dgw,categories=dialin
@@ -298,8 +310,7 @@ type GatewayEndpoint struct {
 // +kubebuilder:validation:XValidation:rule="self.metadata.name.size() <= 53 && self.metadata.name.matches('^[a-z]([-a-z0-9]*[a-z0-9])?$')",message="metadata.name must be a DNS-1035 label of at most 53 characters"
 
 // DialinGateway is a WireGuard dial-in gateway. Its name is a DNS-1035
-// label of at most 53 characters, so that the names of its objects stay
-// valid; the longest, the Service <name>-wireguard, adds 10.
+// label of at most 53 characters.
 type DialinGateway struct {
 	metav1.TypeMeta `json:",inline"`
 
