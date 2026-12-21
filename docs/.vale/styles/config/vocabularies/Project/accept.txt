@@ -1,9 +1,14 @@
 API
+CIDR
 CNI
+CNIs
 CPU
 DNAT
+DNS
 IP
+MTU
 NAT
+RBAC
 SYN
 TCP
 TUN
@@ -12,6 +17,7 @@ WireGuard
 cloud-dialin
 datagram
 datagrams
+envtest
 gVisor
 keepalives
 netstack
