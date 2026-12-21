@@ -106,10 +106,17 @@ It never upgrades them.
 Apply them yourself before every `helm upgrade`.
 {doc}`/reference/releases` describes the versions and their charts.
 
-Unpack the chart of the new version:
+Set the version you upgrade to.
+The value `0.1.0` is a placeholder: replace it with the new version.
 
 ```shell
-helm pull oci://ghcr.io/bluedynamics/charts/cloud-dialin --version 0.1.0 --untar --untardir chart
+NEW_VERSION=0.1.0
+```
+
+Unpack the chart of that version:
+
+```shell
+helm pull oci://ghcr.io/bluedynamics/charts/cloud-dialin --version "$NEW_VERSION" --untar --untardir chart
 ```
 
 Apply the definitions with server-side apply:
@@ -129,7 +136,7 @@ kubectl apply --server-side --force-conflicts -f chart/cloud-dialin/crds/
 Then upgrade the release:
 
 ```shell
-helm upgrade cloud-dialin oci://ghcr.io/bluedynamics/charts/cloud-dialin --namespace cloud-dialin-system --version 0.1.0 --values values.yaml
+helm upgrade cloud-dialin oci://ghcr.io/bluedynamics/charts/cloud-dialin --namespace cloud-dialin-system --version "$NEW_VERSION" --values values.yaml
 ```
 
 Leave out `--values` when you installed without a values file.
