@@ -31,3 +31,11 @@ go.work
 
 # Local git worktrees
 .worktrees/
+
+# Documentation build products
+docs/.venv/
+docs/html/
+docs/linkcheck/
+docs/sources/_static/mermaid/
+docs/.vale/styles/Microsoft/
+docs/.vale/styles/write-good/
