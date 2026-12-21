@@ -15,5 +15,8 @@ These pages state the facts about cloud-dialin.
 :maxdepth: 1
 
 api
+conditions
+metrics
+chart-values
 glossary
 ```
