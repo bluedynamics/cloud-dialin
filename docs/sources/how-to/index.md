@@ -14,4 +14,5 @@ These guides solve one task each for readers who know the basics.
 ```{toctree}
 :maxdepth: 1
 
+install
 ```

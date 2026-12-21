@@ -1,0 +1,158 @@
+---
+myst:
+  html_meta:
+    "description": "Install, upgrade, and uninstall cloud-dialin with its Helm chart."
+    "property=og:description": "Install, upgrade, and uninstall cloud-dialin with its Helm chart."
+    "property=og:title": "Install and upgrade cloud-dialin"
+    "keywords": "cloud-dialin, Helm, install, upgrade, cert-manager"
+---
+
+# Install and upgrade cloud-dialin
+
+This guide shows you how to install cloud-dialin with Helm, upgrade it, and remove it.
+
+(install-before-you-start)=
+## Before you start
+
+You need a cluster that runs Kubernetes 1.31 or later, and Helm.
+Install cloud-dialin once per cluster.
+The custom resource definitions are cluster-wide, and two controllers would reconcile the same gateways.
+
+You must install cert-manager first.
+The controller's webhook needs a serving certificate, and cert-manager issues it.
+The chart does not install cert-manager, because a bundled copy would clash with clusters that already run one.
+Without cert-manager, the controller pods stay in `ContainerCreating` and wait for the certificate Secret.
+
+(install-cert-manager)=
+## Install cert-manager
+
+Follow the [cert-manager installation documentation](https://cert-manager.io/docs/installation/) for your cluster.
+As one example, this command installs the release that the maintainer tested with:
+
+```shell
+kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.21.1/cert-manager.yaml
+kubectl -n cert-manager wait --for=condition=Available --timeout=300s deployment/cert-manager deployment/cert-manager-cainjector deployment/cert-manager-webhook
+```
+
+(install-chart)=
+## Install the chart
+
+Install the chart into its own namespace:
+
+```shell
+helm install cloud-dialin oci://ghcr.io/bluedynamics/charts/cloud-dialin --namespace cloud-dialin-system --create-namespace
+```
+
+Without `--version`, Helm installs the highest final version.
+Pass `--version` to pin one, for example `--version 0.1.0`.
+See {ref}`releases-pre-releases` for pre-releases.
+
+Check the rollout:
+
+```shell
+kubectl -n cloud-dialin-system rollout status deployment/cloud-dialin-controller
+kubectl -n cloud-dialin-system get pods -o wide
+kubectl -n cloud-dialin-system get pdb
+```
+
+Two controller pods run on different nodes, and the budget `cloud-dialin-controller` allows one disruption.
+One pod is active.
+It holds the leader election Lease:
+
+```shell
+kubectl -n cloud-dialin-system get lease dialin.bluedynamics.eu -o jsonpath='{.spec.holderIdentity}'
+```
+
+(install-values)=
+## Choose values
+
+The defaults work for a first install.
+Put the keys you change into a values file:
+
+```yaml
+replicaCount: 2
+spreadOverZones: true
+certManager:
+  issuerRef:
+    name: internal-ca
+    kind: ClusterIssuer
+metrics:
+  enabled: true
+  readerSubjects:
+    - kind: ServiceAccount
+      name: prometheus
+      namespace: monitoring
+```
+
+- `replicaCount` sets the controller replicas.
+- `spreadOverZones` adds a preference to spread the replicas over zones.
+- `certManager.issuerRef` names an existing issuer for the webhook certificate.
+  Without it, the chart creates a self-signed issuer.
+- `metrics` serves the controller's metrics and binds readers to them.
+
+Pass the file with `--values`:
+
+```shell
+helm install cloud-dialin oci://ghcr.io/bluedynamics/charts/cloud-dialin --namespace cloud-dialin-system --create-namespace --values values.yaml
+```
+
+The page {doc}`/reference/chart-values` lists every key.
+
+(install-upgrade)=
+## Upgrade
+
+Helm installs the custom resource definitions in `crds/` with the first install only.
+It never upgrades them.
+Apply them yourself before every `helm upgrade`.
+{doc}`/reference/releases` describes the versions and their charts.
+
+Unpack the chart of the new version:
+
+```shell
+helm pull oci://ghcr.io/bluedynamics/charts/cloud-dialin --version 0.1.0 --untar --untardir chart
+```
+
+Apply the definitions with server-side apply:
+
+```shell
+kubectl apply --server-side -f chart/cloud-dialin/crds/
+```
+
+Helm created the definitions with its own field manager.
+A changed definition conflicts, and `kubectl` reports `Apply failed with 1 conflict: conflict with "helm": .spec.versions`.
+Apply again and force the conflict:
+
+```shell
+kubectl apply --server-side --force-conflicts -f chart/cloud-dialin/crds/
+```
+
+Then upgrade the release:
+
+```shell
+helm upgrade cloud-dialin oci://ghcr.io/bluedynamics/charts/cloud-dialin --namespace cloud-dialin-system --version 0.1.0 --values values.yaml
+```
+
+Leave out `--values` when you installed without a values file.
+
+(install-uninstall)=
+## Uninstall
+
+Remove the release:
+
+```shell
+helm uninstall cloud-dialin --namespace cloud-dialin-system
+```
+
+The custom resource definitions stay, and so do the gateways and sites that use them.
+Helm never deletes them.
+
+```{warning}
+Deleting the custom resource definitions deletes every gateway and site in the cluster and their generated keys.
+Back up the keys first.
+```
+
+Delete the definitions only when you remove cloud-dialin for good:
+
+```shell
+kubectl delete crd dialingateways.dialin.bluedynamics.eu dialinsites.dialin.bluedynamics.eu
+```

@@ -20,6 +20,7 @@ The file `values.schema.json` refuses every key that this page does not list, ex
 The chart installs the controller.
 You must install cert-manager in the cluster.
 The chart does not install it.
+See {ref}`install-cert-manager` and {ref}`install-chart`.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|

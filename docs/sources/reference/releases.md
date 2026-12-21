@@ -63,6 +63,8 @@ To install one, pass `--devel` or name the version with `--version`.
 helm install cloud-dialin oci://ghcr.io/bluedynamics/charts/cloud-dialin --version 1.0.0-rc.1
 ```
 
+The guide {ref}`install-chart` shows the full install.
+
 (releases-kubernetes)=
 ## Supported Kubernetes versions
 
