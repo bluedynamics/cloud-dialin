@@ -51,9 +51,9 @@ manifests: controller-gen ## Generate WebhookConfiguration, ClusterRole and Cust
 	cp config/webhook/manifests.yaml charts/cloud-dialin/files/webhooks.yaml
 
 .PHONY: check-generated
-check-generated: manifests generate ## Fail if the generated files and the chart's copies of them are out of date with the Go types.
-	@git diff --exit-code -- api config charts/cloud-dialin/crds charts/cloud-dialin/files || { \
-		echo "Generated files are out of date. Run 'make manifests generate' and commit the result."; \
+check-generated: manifests generate docs-api ## Fail if the generated files and the chart's copies of them are out of date with the Go types.
+	@git diff --exit-code -- api config charts/cloud-dialin/crds charts/cloud-dialin/files docs/sources/reference/api.md || { \
+		echo "Generated files are out of date. Run 'make manifests generate docs-api' and commit the result."; \
 		exit 1; }
 
 .PHONY: helm-lint
@@ -297,6 +297,10 @@ docs: $(DOCS_VENV)/.installed docs-mermaid ## Build the HTML documentation into 
 docs-linkcheck: $(DOCS_VENV)/.installed docs-mermaid ## Check the links of the documentation.
 	"$(DOCS_VENV)/bin/sphinx-build" -W --keep-going -b linkcheck docs/sources docs/linkcheck
 
+.PHONY: docs-api
+docs-api: crd-ref-docs ## Generate the API reference page from the Go types.
+	"$(CRD_REF_DOCS)" --source-path=./api --config=docs/crd-ref-docs/config.yaml --templates-dir=docs/crd-ref-docs/templates/markdown --renderer=markdown --output-path=docs/sources/reference/api.md
+
 .PHONY: docs-lint
 docs-lint: vale ## Lint the documentation prose with Vale; any output fails.
 	cd docs && "$(VALE)" sync
@@ -327,12 +331,19 @@ GOLANGCI_LINT = $(LOCALBIN)/golangci-lint
 HELM ?= $(LOCALBIN)/helm
 GORELEASER ?= $(LOCALBIN)/goreleaser
 ACTIONLINT ?= $(LOCALBIN)/actionlint
+CRD_REF_DOCS ?= $(LOCALBIN)/crd-ref-docs
 # := and a name of our own: an exported HELM_PLUGINS must never point the
 # helm-plugins recipe (which wipes this directory) outside bin/.
 HELM_PLUGINS_DIR := $(LOCALBIN)/helm-plugins
 
 ## Tool Versions
 CONTROLLER_TOOLS_VERSION ?= v0.23.0
+CRD_REF_DOCS_VERSION ?= v0.3.0
+
+.PHONY: crd-ref-docs
+crd-ref-docs: $(CRD_REF_DOCS) ## Download crd-ref-docs locally if necessary.
+$(CRD_REF_DOCS): | $(LOCALBIN)
+	$(call go-install-tool,$(CRD_REF_DOCS),github.com/elastic/crd-ref-docs,$(CRD_REF_DOCS_VERSION))
 HELM_VERSION ?= v4.3.3
 GORELEASER_VERSION ?= v2.20.6
 KIND_VERSION ?= v0.32.0

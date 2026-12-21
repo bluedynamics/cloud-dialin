@@ -14,5 +14,6 @@ These pages state the facts about cloud-dialin.
 ```{toctree}
 :maxdepth: 1
 
+api
 glossary
 ```
