@@ -7,6 +7,10 @@ API
   Application programming interface.
   In cloud-dialin, the API is the set of Kubernetes resources the operator serves.
 
+CIDR
+  Classless Inter-Domain Routing.
+  A notation for an IP address range, such as `10.33.0.0/24`.
+
 CNI
   Container Network Interface.
   A cluster plugin that connects pods to the network and enforces NetworkPolicies.
@@ -18,8 +22,17 @@ DNAT
   Destination network address translation.
   A kernel rule that rewrites the destination of a packet.
 
+DNS
+  Domain Name System.
+  Kubernetes names its objects by DNS label rules.
+
 gateway server
   A `DialinGateway` that describes the servers remote sites dial in to.
+
+handshake initiation gate
+  A check on a gateway pod that decides whether the WireGuard device may send a handshake initiation to a peer.
+  The gate blocks the initiation unless the peer sent data recently or the restart takeover expects it.
+  Without the gate, a pod that still holds a peer could pull the peer back from the pod that took it over.
 
 hold
   The state of a gateway pod that serves a peer.
@@ -30,6 +43,10 @@ IP
 
 member
   One gateway pod of a gateway server.
+
+MTU
+  Maximum transmission unit.
+  The largest packet that a network interface or route carries without fragmenting it.
 
 NAT
   Network address translation.
@@ -42,6 +59,10 @@ netstack
 peer
   The other end of a WireGuard tunnel.
   A site lists one peer for each remote machine that dials in.
+
+RBAC
+  Role-based access control.
+  The Kubernetes system that grants permissions through roles.
 
 site
   A `DialinSite` that describes one remote location with its peers and ports.

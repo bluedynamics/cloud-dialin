@@ -32,7 +32,7 @@ The label `site` holds the site name, and `port` holds the port name of the site
 | `dialin_port_probe_duration_seconds` | gauge | `site`, `port`, `peer` | Duration of the last successful probe. The series exists once a probe has taken time. |
 | `dialin_peer_connected` | gauge | `site`, `peer` | 1 while the pod holds the peer. Otherwise 0. |
 | `dialin_peer_handshake_age_seconds` | gauge | `site`, `peer` | Seconds since the peer's last handshake. The series exists after the first handshake. |
-| `dialin_peer_transfer_bytes_total` | counter | `site`, `peer`, `direction` | Bytes received from the peer (`rx`) and sent to it (`tx`). The `tx` count includes handshake initiations that the gate blocked. |
+| `dialin_peer_transfer_bytes_total` | counter | `site`, `peer`, `direction` | Bytes received from the peer (`rx`) and sent to it (`tx`). The `tx` count includes handshake initiations that the {term}`gate <handshake initiation gate>` blocked. |
 | `dialin_peer_endpoint_changes_total` | counter | `site`, `peer` | Endpoints of the peer that differed from the one before. |
 | `dialin_peer_released_total` | counter | `site`, `peer`, `reason` | Times the pod let go of the peer. The `reason` is `idle`, `removed`, or `shutdown`. |
 | `dialin_proxy_connections_total` | counter | `site`, `port`, `result` | Ended connections. The `result` is `ok`, `dial-error`, `no-peer`, or `limit`. A connection aborted while it dials counts as `dial-error`. |
@@ -40,7 +40,7 @@ The label `site` holds the site name, and `port` holds the port name of the site
 | `dialin_proxy_bytes_total` | counter | `site`, `port`, `direction` | Bytes spliced to the site (`to-site`) and from it (`from-site`). |
 | `dialin_gateway_takeover_seconds` | gauge | none | Seconds from the pod's start until the pod became ready. The series exists once the pod is ready. |
 | `dialin_gateway_peers` | gauge | none | Peers in the pod's configuration. |
-| `dialin_gateway_blocked_initiations_total` | counter | none | Handshake initiations that the gate blocked. The series exists only on a pod with a gate. |
+| `dialin_gateway_blocked_initiations_total` | counter | none | Handshake initiations that the {term}`gate <handshake initiation gate>` blocked. The series exists only on a pod with a gate. |
 
 Every series that has the label `peer` is a peer detail series.
 The setting `spec.metrics.peerDetail: false` on the gateway turns them off.
