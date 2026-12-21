@@ -89,6 +89,7 @@ Each item names its source.
 16. **Never copy a gateway's EndpointSlice by hand** (R72, Task 6).
     On Cilium, deleting one of two slices that name the same pod IP drops that pod from the Service until its remaining slice changes.
     The code never creates such a pair, because a start deletes its node's slices before it writes; that order is load-bearing on Cilium.
+    Cilium tracks the behaviour as a bug: [cilium/cilium#49077](https://github.com/cilium/cilium/issues/49077).
 17. **`KeyReady` reflects the Secret as of the gateway's last reconcile** (R73).
     Secrets are not watched, so a deleted or edited key Secret shows at the gateway's next reconcile, which node status updates (at least every few minutes per node) and pod, DaemonSet and site changes trigger; once `KeyReady` is False the controller checks every 10 s.
     The guard never replaces or changes a key, whatever the timing.
