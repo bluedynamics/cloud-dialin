@@ -33,8 +33,7 @@ spec:
       openAPIV3Schema:
         description: |-
           DialinGateway is a WireGuard dial-in gateway. Its name is a DNS-1035
-          label of at most 53 characters, so that the names of its objects stay
-          valid; the longest, the Service <name>-wireguard, adds 10.
+          label of at most 53 characters.
         properties:
           apiVersion:
             description: |-
@@ -102,9 +101,8 @@ spec:
                   renewInterval:
                     default: 2s
                     description: |-
-                      renewInterval is how often the pod renews the Lease: at least 1s, so
-                      that the pods and the controller do not call the API server back to
-                      back, and at most a third of the duration.
+                      renewInterval is how often the pod renews the Lease: at least 1s and
+                      at most a third of the duration.
                     pattern: ^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$
                     type: string
                     x-kubernetes-validations:
@@ -386,9 +384,7 @@ spec:
                     type: integer
                   interval:
                     default: 5s
-                    description: |-
-                      interval between two probes of a port, at least 1s: the prober looks
-                      for due probes once a second.
+                    description: interval between two probes of a port, at least 1s.
                     pattern: ^([0-9]+(\.[0-9]+)?(ns|us|µs|ms|s|m|h))+$
                     type: string
                     x-kubernetes-validations:
@@ -422,11 +418,8 @@ spec:
                   type:
                     default: NodePort
                     description: |-
-                      type of the Service, NodePort or LoadBalancer. It is immutable: the
-                      gateway pods key their address state by public address behind a
-                      NodePort and by node behind a LoadBalancer, and take that choice as a
-                      flag at start. To change the type, delete the gateway and create it
-                      again.
+                      type of the Service, NodePort or LoadBalancer. It is immutable. To
+                      change the type, delete the gateway and create it again.
                     enum:
                     - NodePort
                     - LoadBalancer
@@ -476,8 +469,8 @@ spec:
                 description: |-
                   tunnelAddress is the gateway's tunnel address and, by its prefix, the
                   tunnel subnet: an IPv4 CIDR with a prefix length of at most 30, for
-                  example 10.33.0.1/24. It is immutable: the gateway pods take it as a
-                  flag at start. To change it, delete the gateway and create it again.
+                  example 10.33.0.1/24. It is immutable. To change it, delete the
+                  gateway and create it again.
                 maxLength: 18
                 type: string
                 x-kubernetes-validations:

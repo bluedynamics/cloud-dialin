@@ -227,6 +227,9 @@ type SitePeerStatus struct {
 	LastHandshake *metav1.Time `json:"lastHandshake,omitempty"`
 }
 
+// The name is a label value on the site's Service and EndpointSlices and
+// names the site in the gateway pods' configuration.
+
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=dsite,categories=dialin
@@ -238,11 +241,9 @@ type SitePeerStatus struct {
 // +kubebuilder:validation:XValidation:rule="size(self.metadata.name) <= 63 && self.metadata.name.matches('^[a-z0-9]([-a-z0-9]*[a-z0-9])?$')",message="metadata.name must be a DNS-1123 label of at most 63 characters"
 // +kubebuilder:validation:XValidation:rule="(has(self.spec.service.name) && self.spec.service.name != '') || (self.metadata.name.size() <= 63 && self.metadata.name.matches('^[a-z]([-a-z0-9]*[a-z0-9])?$'))",message="metadata.name must be a DNS-1035 label when spec.service.name is empty"
 
-// DialinSite is a remote site that dials a DialinGateway. Its name is a
-// label value on its Service and its EndpointSlices, and names the site in
-// the gateway pods' configuration, so it must be a DNS-1123 label of at most
-// 63 characters. When spec.service.name is empty, its name names the Service
-// and so must be a DNS-1035 label.
+// DialinSite is a remote site that dials a DialinGateway. Its name must be
+// a DNS-1123 label of at most 63 characters. When spec.service.name is
+// empty, its name is the Service's name and must be a DNS-1035 label.
 type DialinSite struct {
 	metav1.TypeMeta `json:",inline"`
 

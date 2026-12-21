@@ -38,11 +38,9 @@ spec:
     schema:
       openAPIV3Schema:
         description: |-
-          DialinSite is a remote site that dials a DialinGateway. Its name is a
-          label value on its Service and its EndpointSlices, and names the site in
-          the gateway pods' configuration, so it must be a DNS-1123 label of at most
-          63 characters. When spec.service.name is empty, its name names the Service
-          and so must be a DNS-1035 label.
+          DialinSite is a remote site that dials a DialinGateway. Its name must be
+          a DNS-1123 label of at most 63 characters. When spec.service.name is
+          empty, its name is the Service's name and must be a DNS-1035 label.
         properties:
           apiVersion:
             description: |-
