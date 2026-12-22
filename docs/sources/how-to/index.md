@@ -15,4 +15,5 @@ These guides solve one task each for readers who know the basics.
 :maxdepth: 1
 
 install
+back-up-the-gateway-key
 ```
