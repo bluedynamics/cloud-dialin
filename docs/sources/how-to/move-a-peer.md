@@ -13,12 +13,13 @@ This guide shows you how to move a connected peer from one gateway server to ano
 You change the remote's configuration.
 The site itself does not change.
 
-The commands on this page use two shell variables.
-Set them to the name and the namespace of your site:
+The commands on this page use three shell variables.
+Set them to the name and the namespace of your site, and to the name of its gateway:
 
 ```shell
 SITE=remote
 NAMESPACE=docs
+GATEWAY=docs
 ```
 
 (move-a-peer-find-the-server)=
@@ -27,10 +28,9 @@ NAMESPACE=docs
 List the gateway's servers:
 
 ```shell
-kubectl -n "$NAMESPACE" get dialingateway GATEWAY -o jsonpath='{.status.endpoints}'
+kubectl -n "$NAMESPACE" get dialingateway "$GATEWAY" -o jsonpath='{.status.endpoints}'
 ```
 
-Replace `GATEWAY` with the name of the gateway.
 Pick the `address` of the server that should hold the peer.
 For a site that spans two zones, pick a server in another zone than the site's other peers.
 See {doc}`spread-peers-over-zones`.

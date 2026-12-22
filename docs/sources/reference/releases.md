@@ -20,8 +20,9 @@ A release tag is `v` and the version, such as `v1.0.0`.
 A tag with a pre-release suffix, such as `v1.0.0-rc.1`, makes a pre-release.
 
 A release runs the full tests first.
-The unit tests, the envtest tests, and the end-to-end tests on both supported CNIs must pass.
+The unit tests, the envtest tests, and the end-to-end tests must pass.
 The release publishes nothing unless they pass.
+The end-to-end tests run on the two tested CNIs: kindnet and Cilium.
 
 (releases-artifacts)=
 ## Artifacts
@@ -60,7 +61,7 @@ It skips pre-releases.
 To install one, pass `--devel` or name the version with `--version`.
 
 ```shell
-helm install cloud-dialin oci://ghcr.io/bluedynamics/charts/cloud-dialin --version 1.0.0-rc.1
+helm install cloud-dialin oci://ghcr.io/bluedynamics/charts/cloud-dialin --namespace cloud-dialin-system --create-namespace --version 1.0.0-rc.1
 ```
 
 The guide {ref}`install-chart` shows the full install.
