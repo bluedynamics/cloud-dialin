@@ -85,4 +85,8 @@ tunnel address
 
 UDP
   User Datagram Protocol.
+
+UID
+  Unique identifier.
+  Kubernetes gives every object a UID, which a new object of the same name does not share.
 ```

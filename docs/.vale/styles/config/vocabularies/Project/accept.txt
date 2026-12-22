@@ -13,6 +13,7 @@ SYN
 TCP
 TUN
 UDP
+UID
 WireGuard
 cloud-dialin
 datagram

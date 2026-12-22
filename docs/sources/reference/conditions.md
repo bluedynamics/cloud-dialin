@@ -47,6 +47,7 @@ Node status updates trigger it at least every few minutes per node.
 Changes to pods, the DaemonSet, and sites trigger it too.
 While `KeyReady` is False, the controller checks every 10 seconds.
 The guard never replaces or changes a key, whatever the timing.
+For the steps to back up, restore, and recover a key, see {ref}`back-up-the-gateway-key-backup`.
 
 | Reason | Status | Meaning | What you do |
 |---|---|---|---|
