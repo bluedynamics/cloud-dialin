@@ -16,7 +16,7 @@ Edit the site and apply the changed manifest with `kubectl apply`.
 Do not delete the site and create it again.
 The controller applies each change without a restart, and the site's other ports and peers keep serving.
 
-The commands on this page use two shell variables.
+The commands on this page use three shell variables.
 Set them to the name and the namespace of your site, and to the file that holds its manifest:
 
 ```shell

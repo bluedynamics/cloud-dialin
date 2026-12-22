@@ -26,8 +26,10 @@ make build
 make build-gateway
 ```
 
-`make build` writes `bin/manager`, and `make build-gateway` writes `bin/gateway`.
-Both run the code generators, `go fmt`, and `go vet` first.
+`make build` writes `bin/manager`.
+It runs the code generators, `go fmt`, and `go vet` first.
+`make build-gateway` writes `bin/gateway`.
+It runs `go fmt` and `go vet` first.
 
 Run the unit and envtest tests:
 
@@ -106,14 +108,18 @@ The target installs the images of that release.
 The variable `IMG` does not change the deployed image.
 
 To run images you built, set the chart's `image` values.
-Build the images, load them into your cluster, and install the chart with their tags:
+Build the images, load them into your kind cluster, and install the chart with their tags:
 
 ```shell
 make docker-build docker-build-gateway
+kind load docker-image ghcr.io/bluedynamics/cloud-dialin-controller:dev ghcr.io/bluedynamics/cloud-dialin-gateway:dev --name cloud-dialin-kindnet
 helm upgrade --install cloud-dialin charts/cloud-dialin --namespace cloud-dialin-system --create-namespace --set image.controller.tag=dev --set image.gateway.tag=dev
 ```
 
 The two builds tag the images `dev`.
+Replace `cloud-dialin-kindnet` with the name of your kind cluster.
+Without the load step, the pods cannot pull the `dev` images and stay in `ImagePullBackOff`.
+On a cluster outside kind, push the images to a registry that the cluster can pull from.
 {ref}`chart-values-controller` lists the values.
 Remove the release with `make undeploy`.
 
@@ -121,6 +127,8 @@ Remove the release with `make undeploy`.
 ## Build the documentation
 
 The documentation sources are in `docs/sources`.
+The build needs Python 3.13 or later.
+If `python3` is older, name another interpreter in the variable `PYTHON`, for example `make docs PYTHON=python3.13`.
 Build the HTML into `docs/html`:
 
 ```shell
@@ -148,7 +156,7 @@ A release tag is `v` and a Semantic Versioning version, such as `v1.2.3`.
 Add a pre-release suffix for a pre-release, such as `v1.2.3-rc.1`.
 {doc}`/reference/releases` states what a release publishes.
 
-The release workflow runs the tests on both CNIs first.
+The release workflow first runs the tests on the two tested CNIs: kindnet and Cilium.
 It then pushes the two images.
 It builds the binaries and packages the chart in jobs that follow the images.
 

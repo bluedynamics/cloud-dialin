@@ -99,7 +99,8 @@ Label the nodes that serve the gateway:
 kubectl label node node-a dialin.bluedynamics.eu/gateway=docs
 ```
 
-Apply the manifest, and read the gateway's public key:
+Save the manifest as `gateway.yaml`.
+Apply it, and read the gateway's public key:
 
 ```shell
 kubectl apply --filename gateway.yaml
@@ -140,7 +141,7 @@ spec:
 
 The site's Service takes the site's name, here `branch`.
 Callers in the namespace reach the remote at `branch:80`.
-Apply the manifest:
+Save the manifest as `site.yaml`, and apply it:
 
 ```shell
 kubectl apply --filename site.yaml
@@ -192,6 +193,10 @@ For each remote, in this order:
 
    The `state` of the peer is `Connected`.
 6. Call the site's Service from a pod, and check that the call succeeds.
+
+The remote has no tunnel from step 2 until its handshake with the gateway after step 4.
+Calls to a site whose only peer is this remote fail in that time.
+Run the steps one right after the other.
 
 Do not move the next remote before this one works.
 Give each remote in a site with more than one peer an address from another zone, as {doc}`spread-peers-over-zones` shows.

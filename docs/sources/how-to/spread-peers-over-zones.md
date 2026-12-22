@@ -16,7 +16,7 @@ You need a site with at least two peers, each on its own remote.
 A remote holds one tunnel to one gateway server.
 Give each of two replicas of the remote system one peer that has its own key and tunnel address.
 
-The commands on this page use two shell variables.
+The commands on this page use three shell variables.
 Set them to the name and the namespace of your site and gateway:
 
 ```shell
@@ -37,8 +37,8 @@ On a cluster without zone labels, set them yourself.
 Label every gateway node:
 
 ```shell
-kubectl label node NODE_A topology.kubernetes.io/zone=zone-a
-kubectl label node NODE_B topology.kubernetes.io/zone=zone-b
+kubectl label node NODE_A topology.kubernetes.io/zone=zone-a --overwrite
+kubectl label node NODE_B topology.kubernetes.io/zone=zone-b --overwrite
 ```
 
 Replace `NODE_A` and `NODE_B` with the names of two nodes that the gateway's `nodeSelector` matches.
