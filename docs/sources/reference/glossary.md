@@ -38,6 +38,10 @@ hold
   The state of a gateway pod that serves a peer.
   A pod holds a peer while it carries the peer's calls.
 
+ICMP
+  Internet Control Message Protocol.
+  The protocol of pings and of error reports about IP packets.
+
 IP
   Internet Protocol.
 

@@ -350,8 +350,9 @@ wget: can't connect to remote host (10.33.0.1): Connection refused
 ```
 
 The remote reaches nothing in your cluster.
-The gateway pod accepts calls from the cluster and sends them into the tunnel, but it answers nothing that comes from the tunnel.
-{doc}`/explanation/gateway-data-plane` explains why.
+The gateway pod carries calls from the cluster into the tunnel.
+It refuses connections that come from the tunnel.
+{ref}`gateway-data-plane-isolation` explains why.
 
 (connect-a-site-clean-up)=
 ## Clean up
