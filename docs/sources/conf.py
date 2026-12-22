@@ -32,3 +32,10 @@ html_theme_options = {
         {"title": "GitHub", "url": "https://github.com/bluedynamics/cloud-dialin"},
     ],
 }
+
+# crd-ref-docs builds the anchors of the Kubernetes API reference from the type's name.
+# The reference page has no anchor for Duration, NetworkPolicyPeer, Protocol or ServiceType.
+# The generator cannot be told otherwise: its Kubernetes link comes before its known types.
+linkcheck_anchors_ignore_for_url = [
+    r"https://kubernetes\.io/docs/reference/generated/kubernetes-api/.*",
+]

@@ -44,9 +44,6 @@ These findings are not documentation; each is a change to the chart, the workflo
   The tutorial retries; the install guide gives no hint.
 - **The dashboards' stat panels "Ready" and "Peers connected" show 0 in green**, because they have no thresholds.
   That misleads for an offline site.
-- **Four generated links in the API reference are broken.**
-  crd-ref-docs links `Duration`, `NetworkPolicyPeer`, `Protocol` and `ServiceType` to anchors that the Kubernetes API reference does not have.
-  Fix them in the template of `docs/crd-ref-docs/templates/markdown/`, or exclude them in the link check with a reason.
 - **The metrics of the controller exist only on the leader.**
   A scrape of the `ServiceMonitor` sees one pod's series; the page says so, and an alert on `absent()` (finding 61) must take it into account.
 
