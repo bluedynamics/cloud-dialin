@@ -1,0 +1,213 @@
+---
+myst:
+  html_meta:
+    "description": "Scrape the gateway pods and the controller, enable the alerts and recording rules, and install the two Grafana dashboards of cloud-dialin."
+    "property=og:description": "Scrape the gateway pods and the controller, enable the alerts and recording rules, and install the two Grafana dashboards of cloud-dialin."
+    "property=og:title": "Monitor sites"
+    "keywords": "cloud-dialin, monitoring, Prometheus, Grafana, alerts, PodMonitor, ServiceMonitor"
+---
+
+# Monitor sites
+
+This guide shows you how to watch your sites with Prometheus and Grafana.
+You scrape the gateway pods and the controller, enable the alerts and the availability records, and install the dashboards.
+The Helm chart ships these parts.
+Each part is off by default.
+
+You need a Prometheus Operator in the cluster for the `PodMonitor`, the `ServiceMonitor`, and the rules.
+You need a Grafana with a dashboard sidecar for the dashboards.
+The meaning of every series is in {doc}`/reference/metrics`.
+Every chart value on this page is in {ref}`chart-values-monitoring`.
+
+(monitor-sites-scrape-the-gateway-pods)=
+## Scrape the gateway pods
+
+The chart creates one `PodMonitor` for all gateway pods in all namespaces.
+It scrapes the port `metrics` of each pod.
+The `PodMonitor` gives every series the `namespace` of its target.
+The pods export none.
+
+Enable the `PodMonitor`, and set the labels that your Prometheus uses to select it:
+
+```yaml
+monitoring:
+  podMonitor:
+    enabled: true
+    labels:
+      release: prometheus
+```
+
+Replace `release: prometheus` with the labels of your Prometheus.
+The `PodMonitor` scrapes every 30 seconds.
+Change that with `monitoring.podMonitor.interval`.
+
+The metrics port is open to every namespace until you set `spec.networkPolicy.metricsFrom` on the gateway.
+If you set it, list the namespace of your Prometheus.
+See {ref}`permissions-network-policies`.
+
+(monitor-sites-scrape-the-controller)=
+## Scrape the controller
+
+The controller exports the series that describe a whole site, such as `dialin_site_ready` and `dialin_site_condition`.
+It serves them over HTTPS on port 8443.
+It accepts a scrape only from a ServiceAccount with a binding to the ClusterRole `cloud-dialin-metrics-reader`.
+
+List the ServiceAccount of your Prometheus in `metrics.readerSubjects`, and enable the `ServiceMonitor`:
+
+```yaml
+metrics:
+  enabled: true
+  readerSubjects:
+    - kind: ServiceAccount
+      name: prometheus-k8s
+      namespace: monitoring
+monitoring:
+  serviceMonitor:
+    enabled: true
+    labels:
+      release: prometheus
+```
+
+Replace the name, the namespace, and the labels with those of your Prometheus.
+The `ServiceMonitor` sends the ServiceAccount's token with each scrape.
+
+Without the binding, the controller answers with 403.
+Port-forward to the controller pod, and scrape it with the token of the ServiceAccount:
+
+```shell
+curl -sk -w '\n%{http_code}\n' -H "Authorization: Bearer $TOKEN" https://localhost:8443/metrics
+```
+
+The answer names the ServiceAccount:
+
+```text
+Authorization denied for user system:serviceaccount:monitoring:prom-reader
+403
+```
+
+A scrape right after you add the binding can still get 403 for about a minute.
+Wait and scrape again.
+
+The `ServiceMonitor` sets `honorLabels: true`.
+The series then keep their own `namespace`, which names the namespace of the gateway.
+Without it, Prometheus replaces the label with the namespace of the controller.
+
+Only the leader pod exports the site series.
+A Prometheus that scrapes every controller pod gets them from the leader and none from the follower.
+That is normal.
+The leader holds the Lease `dialin.bluedynamics.eu` in the namespace of the chart.
+If you scrape one pod by hand, scrape the leader.
+The recording rules and the alerts fold the series with `max`.
+A change of leader then leaves one series for each site.
+
+(monitor-sites-alerts)=
+## Alerts and availability records
+
+The chart creates one `PrometheusRule` with the availability records and four example alerts.
+Enable it:
+
+```yaml
+monitoring:
+  prometheusRule:
+    enabled: true
+    labels:
+      release: prometheus
+```
+
+Each alert has the values `enabled`, `for`, and `severity`.
+Set them below `monitoring.prometheusRule.alerts`.
+The defaults are:
+
+| Alert | Fires when | `for` | `severity` |
+|---|---|---|---|
+| `DialinSiteDown` | The `Ready` condition of a site is false. | `2m` | `critical` |
+| `DialinSiteNotZoneRedundant` | The connected peers of a site sit in fewer than two zones. | `15m` | `warning` |
+| `DialinGatewayServerGone` | A gateway server is dead. | `5m` | `warning` |
+| `DialinDuplicateIdentity` | More than one pod holds the same peer. | `5m` | `warning` |
+
+`DialinSiteDown` fires once for each site and reason.
+When the reason changes, the alert starts its `for` again.
+
+On a cluster with one zone, `DialinSiteNotZoneRedundant` fires for every site.
+Disable it there:
+
+```yaml
+monitoring:
+  prometheusRule:
+    alerts:
+      siteNotZoneRedundant:
+        enabled: false
+```
+
+What to do for each alert:
+
+- `DialinSiteDown`: read the `reason` label of the alert.
+  {ref}`conditions-ready` lists each reason with its remedy.
+- `DialinSiteNotZoneRedundant`: connect a peer through a gateway server in another zone.
+  See {ref}`conditions-zoneredundant` and {doc}`spread-peers-over-zones`.
+- `DialinGatewayServerGone`: check the pod and the node that the `node` label names.
+  See {ref}`conditions-gateway-degraded`.
+- `DialinDuplicateIdentity`: two remotes use one key.
+  Give each remote its own key pair, and update the peer in the site.
+  See {doc}`change-a-site`.
+
+The availability records are `dialin_site:availability:ratio_1d`, `ratio_7d`, and `ratio_30d`.
+Each record is the share of time that a site was ready.
+The rules average `dialin_site_ready` over 5 minutes first, and then over 1, 7, and 30 days.
+A gap in the scrapes leaves a hole in the record.
+The record does not count the gap as down.
+
+(monitor-sites-dashboards)=
+## Dashboards
+
+The chart creates two dashboards, one ConfigMap each.
+The ConfigMaps carry the label `grafana_dashboard: "1"` for the Grafana sidecar.
+Enable them:
+
+```yaml
+monitoring:
+  dashboards:
+    enabled: true
+```
+
+Helm merges `monitoring.dashboards.labels` with the default label.
+If your sidecar selects another label, add it and drop the default with `null`:
+
+```yaml
+monitoring:
+  dashboards:
+    enabled: true
+    labels:
+      grafana_dashboard: null
+      my-sidecar-label: "true"
+```
+
+Replace `my-sidecar-label` with the label that your sidecar selects.
+
+The overview dashboard shows all sites and all gateway servers.
+The Sites table has one row for each site.
+It has the columns for ready, peers connected, peers, zones, the availability over 1, 7, and 30 days, and the reason of the `Ready` condition.
+The table is wider than the screenshot.
+Scroll to the right to see the later columns.
+A site without a connected peer shows 0 in the column peers connected and its reason, for example `NoPeerConnected`.
+The Gateway servers table has one row for each server with its state, the peers it holds, and its takeover time.
+
+```{image} /_static/how-to/monitor-sites-overview.png
+:alt: The overview dashboard with the Sites table, which lists the sites remote and offline with their ready state, peers, zones, and availability, and the Gateway servers table with one server.
+:width: 740px
+```
+
+The site dashboard shows one site.
+Select the namespace, the gateway, and the site at the top.
+The panels show the ready state, the zones, the peers connected, and the availability.
+The Peers table lists each peer by its tunnel address with the server that holds it.
+It shows the server.
+No series carries the zone of a peer.
+The zone count is a panel of its own.
+Further panels show the ports, the probe latency and failures, the calls and their results, and the traffic.
+The last panels show the handshakes, the endpoint changes, and the reasons for releases.
+
+```{image} /_static/how-to/monitor-sites-site.png
+:alt: The site dashboard for the site remote with the panels ready, zones, peers connected, and availability, the Peers table with the peer 10.33.0.5 on its server, and the ports reachable.
+:width: 740px
+```

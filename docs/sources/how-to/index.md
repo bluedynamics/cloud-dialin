@@ -21,5 +21,6 @@ spread-peers-over-zones
 move-a-peer
 fixed-gateway-addresses
 migrate-from-wireguard
+monitor-sites
 develop
 ```
