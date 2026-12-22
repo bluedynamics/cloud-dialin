@@ -232,7 +232,7 @@
     {
       "id": 5,
       "title": "Peers and their servers",
-      "description": "Each peer by tunnel address with the server (node) that holds it. No metric carries a peer's zone: the zone count is above.",
+      "description": "Each peer by tunnel address with the server (node) that holds it. A peer that no server holds has no server and 0. No metric carries a peer's zone: the zone count is above.",
       "type": "table",
       "datasource": {
         "type": "prometheus",
@@ -247,7 +247,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max by (namespace, gateway, site, peer, node) (dialin_peer_connected{namespace=~\"$namespace\", gateway=~\"$gateway\", site=~\"$site\"})",
+          "expr": "max by (namespace, gateway, site, peer, node) (dialin_peer_connected{namespace=~\"$namespace\", gateway=~\"$gateway\", site=~\"$site\"} == 1) or on (namespace, gateway, site, peer) max by (namespace, gateway, site, peer) (dialin_peer_connected{namespace=~\"$namespace\", gateway=~\"$gateway\", site=~\"$site\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
