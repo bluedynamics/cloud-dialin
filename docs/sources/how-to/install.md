@@ -21,7 +21,10 @@ The custom resource definitions are cluster-wide, and two controllers would reco
 You must install cert-manager first.
 The controller's webhook needs a serving certificate, and cert-manager issues it.
 The chart does not install cert-manager, because a bundled copy would clash with clusters that already run one.
-Without cert-manager, the controller pods stay in `ContainerCreating` and wait for the certificate Secret.
+The chart creates a cert-manager `Certificate`, and an `Issuer` when you name no issuer of your own.
+Without cert-manager's custom resource definitions, `helm install` fails with `no matches for kind "Certificate" in version "cert-manager.io/v1"`.
+When cert-manager runs but issues no certificate, the controller pods stay in `ContainerCreating` and wait for the certificate Secret.
+An issuer in `certManager.issuerRef` that does not exist has this effect.
 
 (install-cert-manager)=
 ## Install cert-manager
@@ -55,7 +58,9 @@ kubectl -n cloud-dialin-system get pods -o wide
 kubectl -n cloud-dialin-system get pdb
 ```
 
-Two controller pods run on different nodes, and the budget `cloud-dialin-controller` allows one disruption.
+Two controller pods run.
+On a cluster with two or more nodes that accept them, they run on different nodes.
+The budget `cloud-dialin-controller` allows one disruption.
 One pod is active.
 It holds the leader election Lease:
 
@@ -113,25 +118,22 @@ The value `0.1.0` is a placeholder: replace it with the new version.
 NEW_VERSION=0.1.0
 ```
 
-Unpack the chart of that version:
+Unpack the chart of that version into a directory of its own:
 
 ```shell
-helm pull oci://ghcr.io/bluedynamics/charts/cloud-dialin --version "$NEW_VERSION" --untar --untardir chart
+helm pull oci://ghcr.io/bluedynamics/charts/cloud-dialin --version "$NEW_VERSION" --untar --untardir "chart-$NEW_VERSION"
 ```
+
+Helm does not unpack a chart over one that an earlier upgrade left in the same place.
+The directory name with the version keeps the upgrades apart.
 
 Apply the definitions with server-side apply:
 
 ```shell
-kubectl apply --server-side -f chart/cloud-dialin/crds/
+kubectl apply --server-side --force-conflicts -f "chart-$NEW_VERSION/cloud-dialin/crds/"
 ```
 
-Helm created the definitions with its own field manager.
-A changed definition conflicts, and `kubectl` reports `Apply failed with 1 conflict: conflict with "helm": .spec.versions`.
-Apply again and force the conflict:
-
-```shell
-kubectl apply --server-side --force-conflicts -f chart/cloud-dialin/crds/
-```
+The flag `--force-conflicts` takes over the fields that Helm's own field manager set at the first install.
 
 Then upgrade the release:
 
