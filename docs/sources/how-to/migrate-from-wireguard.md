@@ -152,10 +152,17 @@ See {doc}`change-a-site` to change a site later.
 (migrate-from-wireguard-cut-over)=
 ## Cut over the remotes
 
-Run the old server and the gateway side by side.
 Move the remotes one at a time.
-Both use the same key.
-A remote needs only another `Endpoint`.
+Both servers use the same key.
+A remote needs another `Endpoint`, and the old server needs to forget the remote.
+
+A WireGuard end sends to the address from which it last decrypted a valid packet.
+The old server does not know that the remote has moved.
+When it has data for the remote, it starts a new handshake to the remote's last address.
+The remote accepts the handshake, because the key is the same, and returns to the old server.
+Without the next step, a moved remote can switch between the two servers.
+
+For each remote, in this order:
 
 1. Read the gateway's endpoints:
 
@@ -163,17 +170,27 @@ A remote needs only another `Endpoint`.
    kubectl --namespace "$NAMESPACE" get dialingateway "$GATEWAY" --output jsonpath='{.status.endpoints}'
    ```
 
-2. Change the `Endpoint` of the server's `[Peer]` in the remote's configuration to one `address` from the list.
+2. Remove the remote's peer from the old server.
+   Remove it from the running interface and from the configuration file.
+   Use the interface name of your server for `wg0`:
+
+   ```shell
+   wg set wg0 peer '<the remote public key>' remove
+   ```
+
+   Delete the remote's `[Peer]` section from the configuration file.
+   A restart then does not add the peer again.
+3. Change the `Endpoint` of the server's `[Peer]` in the remote's configuration to one `address` from the list.
    Leave the `PublicKey` and `AllowedIPs` as they are.
-3. Restart the remote's WireGuard interface.
-4. Check the state of the site's peer:
+4. Restart the remote's WireGuard interface.
+5. Check the state of the site's peer:
 
    ```shell
    kubectl --namespace "$NAMESPACE" get dialinsite branch --output jsonpath='{.status.peers}'
    ```
 
    The `state` of the peer is `Connected`.
-5. Call the site's Service from a pod, and check that the call succeeds.
+6. Call the site's Service from a pod, and check that the call succeeds.
 
 Do not move the next remote before this one works.
 Give each remote in a site with more than one peer an address from another zone, as {doc}`spread-peers-over-zones` shows.
@@ -184,11 +201,16 @@ Then stop it.
 (migrate-from-wireguard-go-back)=
 ## Go back
 
-While the old server runs, going back is a change of one line.
-Set the remote's `Endpoint` to the old server again, and restart its interface.
-Both servers hold the same key.
-Nothing else changes.
+Going back is possible while the old server runs.
+Add the remote's peer to the old server again:
 
-Do not run the old server and the gateway on the same tunnel addresses for the same remote at the same time.
-A remote dials one `Endpoint` at a time.
+```shell
+wg set wg0 peer '<the remote public key>' allowed-ips '<the remote tunnel address>/32'
+```
+
+Add its `[Peer]` section to the configuration file too.
+
+Then set the remote's `Endpoint` to the old server, and restart its interface.
+The gateway does not pull the remote back, because it sends only to peers that send to it.
+Leave the site in place until you are sure.
 After you stop the old server, going back means starting it again.
