@@ -14,4 +14,5 @@ These tutorials teach cloud-dialin by building a working setup step by step.
 ```{toctree}
 :maxdepth: 1
 
+connect-a-site
 ```
