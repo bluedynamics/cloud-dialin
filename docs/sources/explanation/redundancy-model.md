@@ -145,7 +145,7 @@ A pod holds a peer while the peer has sent it an authenticated packet within the
 The default is 45 seconds.
 Only a pod that holds a peer probes it and carries its calls.
 It sends to the peer only while the peer sends it transport data, such as keepalives.
-A handshake message from the remote does not count.
+A handshake initiation from the remote does not count.
 Under one-way packet loss, a pod can receive a remote's handshakes while its own answers get lost.
 A probe in that state would make wireguard-go start a handshake.
 

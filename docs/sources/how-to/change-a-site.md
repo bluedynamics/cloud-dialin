@@ -30,7 +30,7 @@ Deleting a site and creating it again removes its peers from every gateway pod.
 Changing a peer's tunnel address does the same for that peer.
 The gateway then adds the peer back without a session.
 The peer comes back when its remote starts a new handshake.
-That takes up to about 2 minutes, or about 15 seconds when the remote had unanswered data.
+That takes up to about 3 minutes, or about 15 seconds when the remote had unanswered data.
 The site has no peer in that time.
 {ref}`redundancy-model-re-added-peer` explains why the gateway does not start the handshake.
 ```
