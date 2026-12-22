@@ -11,7 +11,8 @@ and nothing else of the tunnel is reachable, in either direction.
 It is a reverse port-forward gateway, not a VPN.
 
 > **Status:** alpha, under active development. The API (`v1alpha1`) may
-> still change. User documentation is not available yet.
+> still change. The [documentation](https://bluedynamics.github.io/cloud-dialin/)
+> has a tutorial, how-to guides, a reference and explanations.
 
 ## Features
 
@@ -95,7 +96,9 @@ Pods in the namespace `connectors` then call the site at `http://acme`.
 
 ## Documentation
 
-- [How the gateway data plane works](docs/sources/explanation/gateway-data-plane.md)
+- [User documentation](https://bluedynamics.github.io/cloud-dialin/): start
+  with the [tutorial](https://bluedynamics.github.io/cloud-dialin/tutorials/connect-a-site.html)
+  that connects a remote site.
 - [Design](docs/design/specs/2026-12-09-cloud-dialin-design.md): the
   full design, including the API, zones, capacity, monitoring and security.
 
@@ -114,6 +117,8 @@ make test-e2e CNI=kindnet
 make e2e-cluster-delete CNI=kindnet
 ```
 
+The [development guide](https://bluedynamics.github.io/cloud-dialin/how-to/develop.html)
+explains the targets, the generated files and the release steps.
 Run `make help` for all targets.
 
 ## License

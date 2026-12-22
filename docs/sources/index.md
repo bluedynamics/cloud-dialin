@@ -20,13 +20,15 @@ It exposes the ports a site declares as ordinary Kubernetes Services.
 :link-type: doc
 
 Learn cloud-dialin by connecting a site step by step.
+Start with {doc}`/tutorials/connect-a-site`.
 :::
 
 :::{grid-item-card} How-to guides
 :link: how-to/index
 :link-type: doc
 
-Solve one task, such as an installation or a backup.
+Solve one task.
+Start with {doc}`/how-to/install` or {doc}`/how-to/back-up-the-gateway-key`.
 :::
 
 :::{grid-item-card} Reference
@@ -34,6 +36,7 @@ Solve one task, such as an installation or a backup.
 :link-type: doc
 
 Look up the facts: resources, conditions, metrics, and values.
+Start with {doc}`/reference/api` or {doc}`/reference/conditions`.
 :::
 
 :::{grid-item-card} Explanation
@@ -41,6 +44,7 @@ Look up the facts: resources, conditions, metrics, and values.
 :link-type: doc
 
 Understand how cloud-dialin works and why.
+Start with {doc}`/explanation/gateway-data-plane`.
 :::
 ::::
 
