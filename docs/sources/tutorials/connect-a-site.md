@@ -47,8 +47,10 @@ Do not skip a block, because later blocks use the names and variables of earlier
 Create a kind cluster with a control-plane node and a worker node.
 The worker node carries the label `dialin.bluedynamics.eu/gateway: tutorial`.
 The gateway will run on the nodes that have this label.
-Every gateway node also needs a zone label, which kind does not set.
+A gateway node should also have a zone label, which kind does not set.
+Without it, the gateway works but reports `Degraded` with the reason `ZoneLabelMissing`.
 The worker node gets the zone `zone-a`.
+Then the gateway starts in a clean state.
 
 ```shell
 kind create cluster --name dialin-tutorial --config - <<'EOF'
@@ -112,6 +114,7 @@ kubectl -n cloud-dialin-system get pods -o wide
 ```
 
 Notice that two controller pods are `Running`.
+Both run on the node `dialin-tutorial-worker`.
 
 (connect-a-site-create-the-gateway)=
 ## Create the gateway
@@ -244,8 +247,8 @@ Check the site:
 kubectl -n tutorial get dialinsite remote
 ```
 
-Notice that the site is not ready yet.
-No peer has dialed in.
+Notice that `READY PEERS` is `0` and `READY` is `False`.
+No peer has dialed in yet.
 
 (connect-a-site-bring-up-the-tunnel)=
 ## Bring up the tunnel
@@ -275,7 +278,7 @@ Bring up the tunnel:
 docker exec tutorial-remote wg-quick up wg0
 ```
 
-The last lines name the interface `wg0` and its address.
+The output lists the commands that create the interface `wg0` and give it the address `10.33.0.5/32`.
 
 (connect-a-site-serve-a-page)=
 ## Serve a page from the remote
