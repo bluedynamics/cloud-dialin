@@ -194,8 +194,12 @@ Removing the reference switches the gateway to `<gateway>-key`:
   A user Secret with that name becomes the gateway's key, and deleting the gateway deletes it.
 - If the Secret does not exist, the controller generates a new key into it.
   The public key is new.
+- If that Secret exists and another object controls it, `KeyReady` is `False` with the reason `SecretNotOwned`.
+  The gateway does not use the Secret.
+  See {ref}`back-up-the-gateway-key-recover-not-owned`.
 
-The guard does not apply while the pods still use the referenced Secret.
+While the pods still use the referenced Secret, the controller skips the checks for a missing and a changed generated key.
+The check for a Secret that another object controls still applies.
 Back up the new generated key after the switch, as in {ref}`back-up-the-gateway-key-backup`.
 
 (back-up-the-gateway-key-recover)=
