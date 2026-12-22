@@ -184,6 +184,11 @@ monitoring:
 
 Replace `my-sidecar-label` with the label that your sidecar selects.
 
+```{versionchanged} 0.1.1
+The Sites table, the Gateway servers table, and the Peers table show one row for each site, server, and peer.
+Earlier dashboards showed extra, partly empty rows.
+```
+
 The overview dashboard shows all sites and all gateway servers.
 The Sites table has one row for each site.
 It has the columns for ready, peers connected, peers, zones, the availability over 1, 7, and 30 days, and the reason of the `Ready` condition.
