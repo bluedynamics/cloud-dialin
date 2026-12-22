@@ -61,6 +61,11 @@ The controller also exports the standard controller-runtime metrics.
 | `dialin_peer_held_pods` | gauge | `site`, `peer` | The number of live gateway members that hold the peer. A value above 1 means a duplicate identity. |
 | `dialin_gateway_member_up` | gauge | `node` | 1 when the gateway's member on the node is alive, 0 when dead. The controller judges this from the member's lease. |
 
+Only the leader pod exports the series in this table.
+A follower pod serves none of them.
+A Prometheus that scrapes every controller pod gets these series from the leader.
+The leader holds the Lease `dialin.bluedynamics.eu` in the namespace of the chart.
+
 When a condition changes its reason, the controller removes the series of the old reason.
 It also removes the series of a deleted site and of a removed peer.
 
