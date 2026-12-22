@@ -16,4 +16,7 @@ These guides solve one task each for readers who know the basics.
 
 install
 back-up-the-gateway-key
+change-a-site
+spread-peers-over-zones
+move-a-peer
 ```
