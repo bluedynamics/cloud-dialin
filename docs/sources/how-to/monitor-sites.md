@@ -59,7 +59,7 @@ metrics:
   enabled: true
   readerSubjects:
     - kind: ServiceAccount
-      name: prometheus-k8s
+      name: prometheus
       namespace: monitoring
 monitoring:
   serviceMonitor:
@@ -72,18 +72,34 @@ Replace the name, the namespace, and the labels with those of your Prometheus.
 The `ServiceMonitor` sends the ServiceAccount's token with each scrape.
 
 Without the binding, the controller answers with 403.
-Port-forward to the controller pod, and scrape it with the token of the ServiceAccount:
+To check the binding by hand, create a token for the ServiceAccount, and find the leader pod:
 
 ```shell
-curl -sk -w '\n%{http_code}\n' -H "Authorization: Bearer $TOKEN" https://localhost:8443/metrics
+TOKEN=$(kubectl -n monitoring create token prometheus)
+LEADER=$(kubectl -n cloud-dialin-system get lease dialin.bluedynamics.eu -o jsonpath='{.spec.holderIdentity}' | cut -d_ -f1)
 ```
 
-The answer names the ServiceAccount:
+Forward the leader's metrics port to your machine in the background:
+
+```shell
+kubectl -n cloud-dialin-system port-forward "pod/$LEADER" 8443:8443 >/dev/null &
+```
+
+Scrape the leader with the token:
+
+```shell
+curl -sk -w '%{http_code}\n' -H "Authorization: Bearer $TOKEN" https://localhost:8443/metrics
+```
+
+Without the binding, the answer names the ServiceAccount:
 
 ```text
-Authorization denied for user system:serviceaccount:monitoring:prom-reader
+Authorization denied for user system:serviceaccount:monitoring:prometheus
 403
 ```
+
+With the binding, the answer is the list of series, followed by `200`.
+Stop the port-forward with `kill $!` afterward.
 
 A scrape right after you add the binding can still get 403 for about a minute.
 Wait and scrape again.
@@ -187,6 +203,7 @@ Replace `my-sidecar-label` with the label that your sidecar selects.
 ```{versionchanged} 0.1.1
 The Sites table, the Gateway servers table, and the Peers table show one row for each site, server, and peer.
 Earlier dashboards showed extra, partly empty rows.
+The Peers table had a row for each peer on every gateway server, and one more row without a server.
 ```
 
 The overview dashboard shows all sites and all gateway servers.
@@ -205,8 +222,10 @@ The Gateway servers table has one row for each server with its state, the peers 
 The site dashboard shows one site.
 Select the namespace, the gateway, and the site at the top.
 The panels show the ready state, the zones, the peers connected, and the availability.
-The Peers table lists each peer by its tunnel address with the server that holds it.
-It shows the server.
+Each row of the Peers table shows one peer by its tunnel address and the server that holds it.
+A peer that no server holds keeps its row, with an empty server and 0 in the columns held here and pods holding.
+A peer that two servers hold at once has a row for each server.
+Its column pods holding then shows 2.
 No series carries the zone of a peer.
 The zone count is a panel of its own.
 Further panels show the ports, the probe latency and failures, the calls and their results, and the traffic.
