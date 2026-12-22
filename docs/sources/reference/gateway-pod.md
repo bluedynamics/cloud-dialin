@@ -195,5 +195,6 @@ The controller sets it to `address` behind a NodePort Service, and the ConfigMap
 It sets `node` behind a LoadBalancer Service, and the ConfigMap is `<gateway>-node-<node>`.
 
 Only with `address` does a changed address drain the pod.
+See {doc}`/how-to/fixed-gateway-addresses` for the fixed addresses that avoid it.
 Behind a load balancer, a new load balancer address drains nothing.
 A pod whose public address another node of the gateway shares keeps no state and takes nothing over.

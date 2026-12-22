@@ -1,0 +1,165 @@
+---
+myst:
+  html_meta:
+    "description": "Build, test, deploy, and document cloud-dialin from a clone of the repository, and how a release is made."
+    "property=og:description": "Build, test, deploy, and document cloud-dialin from a clone of the repository, and how a release is made."
+    "property=og:title": "Develop cloud-dialin"
+    "keywords": "cloud-dialin, development, Makefile, tests, kind, release"
+---
+
+# Develop cloud-dialin
+
+This guide shows contributors how to build, test, deploy, and document cloud-dialin from a clone of the repository.
+It ends with the steps of a release.
+
+The Makefile holds every step.
+List its targets with `make help`.
+The Makefile pins the tools it needs and downloads them into `bin/` on first use.
+
+(develop-build-and-test)=
+## Build and test
+
+Build the two binaries:
+
+```shell
+make build
+make build-gateway
+```
+
+`make build` writes `bin/manager`, and `make build-gateway` writes `bin/gateway`.
+Both run the code generators, `go fmt`, and `go vet` first.
+
+Run the unit and envtest tests:
+
+```shell
+make test
+```
+
+The slow tests wait for WireGuard's own timers.
+Run them apart from the others:
+
+```shell
+make test-slow
+```
+
+Lint the code, the chart, and the workflows:
+
+```shell
+make lint
+make helm-lint
+make helm-unittest
+make lint-workflows
+```
+
+(develop-generated-files)=
+## Generated files
+
+The custom resource definitions, the role of the controller, and the deep-copy code come from the Go types.
+Regenerate them after you change a type in `api/`:
+
+```shell
+make manifests
+make generate
+```
+
+`make manifests` also copies the definitions into the chart.
+Check that the generated files are current:
+
+```shell
+make check-generated
+```
+
+(develop-e2e)=
+## Run the end-to-end tests
+
+The end-to-end tests run on a kind cluster with Docker.
+Only one kind cluster should exist at a time, because more clusters can exhaust the host's file watcher limit.
+
+Create the cluster, run the tests, and delete the cluster:
+
+```shell
+make e2e-cluster
+make test-e2e
+make e2e-cluster-delete
+```
+
+`make e2e-cluster` creates the cluster with kind and installs cert-manager.
+`make test-e2e` builds the images, loads them into the cluster, installs the chart with `e2e/setup/chart-values.yaml`, and runs the tests.
+The tests take a long time.
+
+Set `CNI=cilium` on each of the three commands to use Cilium instead of the default CNI, kindnet.
+The name of the cluster is `cloud-dialin-<CNI>`.
+To run a part of the tests, use one of `test-restart`, `test-dataplane`, `test-controller`, or `test-slices`.
+
+(develop-deploy)=
+## Deploy to a cluster
+
+`make deploy` installs the chart from the repository into the cluster of your current context:
+
+```shell
+make deploy
+```
+
+It runs `helm upgrade --install` with the chart's default values.
+The default image tag is the chart's `appVersion`.
+The target installs the images of that release.
+The variable `IMG` does not change the deployed image.
+
+To run images you built, set the chart's `image` values.
+Build the images, load them into your cluster, and install the chart with their tags:
+
+```shell
+make docker-build docker-build-gateway
+helm upgrade --install cloud-dialin charts/cloud-dialin --namespace cloud-dialin-system --create-namespace --set image.controller.tag=dev --set image.gateway.tag=dev
+```
+
+The two builds tag the images `dev`.
+{ref}`chart-values-controller` lists the values.
+Remove the release with `make undeploy`.
+
+(develop-documentation)=
+## Build the documentation
+
+The documentation sources are in `docs/sources`.
+Build the HTML into `docs/html`:
+
+```shell
+make docs
+```
+
+Lint the prose with Vale:
+
+```shell
+make docs-lint
+```
+
+Any output of Vale fails the target.
+Check the links with `make docs-linkcheck`.
+Regenerate the API reference from the Go types with `make docs-api`.
+Do not edit `docs/sources/reference/api.md` by hand.
+
+(develop-release)=
+## Make a release
+
+The maintainer makes releases by pushing a tag.
+A contributor does not push release tags.
+
+A release tag is `v` and a Semantic Versioning version, such as `v1.2.3`.
+Add a pre-release suffix for a pre-release, such as `v1.2.3-rc.1`.
+{doc}`/reference/releases` states what a release publishes.
+
+The release workflow runs the tests on both CNIs first.
+It then pushes the two images.
+It builds the binaries and packages the chart in jobs that follow the images.
+
+The workflow starts on every tag that begins with `v`, and it does not check the version.
+A tag that is not a Semantic Versioning version pushes the images.
+The step `helm package` then fails, and the release publishes no chart.
+Delete the images of such a tag from the registry, and push a correct tag.
+
+Check the release configuration and build the archives without publishing:
+
+```shell
+make goreleaser-check
+make release-snapshot
+```

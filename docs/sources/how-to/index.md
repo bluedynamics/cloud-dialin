@@ -19,4 +19,7 @@ back-up-the-gateway-key
 change-a-site
 spread-peers-over-zones
 move-a-peer
+fixed-gateway-addresses
+migrate-from-wireguard
+develop
 ```

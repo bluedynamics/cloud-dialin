@@ -61,6 +61,7 @@ Each entry has the `address` that remotes dial, the `node`, the `zone`, and `rea
 Every address must be reachable by the remotes.
 A node on a cloud provider has a public address by itself.
 On other clusters, annotate the node with `dialin.bluedynamics.eu/public-address`.
+See {ref}`fixed-gateway-addresses-node-address`.
 
 (spread-peers-over-zones-point-each-peer)=
 ## Point each peer at a server in another zone
