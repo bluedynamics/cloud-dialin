@@ -161,6 +161,7 @@ The old server does not know that the remote has moved.
 When it has data for the remote, it starts a new handshake to the remote's last address.
 The remote accepts the handshake, because the key is the same, and returns to the old server.
 Without the next step, a moved remote can switch between the two servers.
+{ref}`redundancy-model-roaming` explains this behavior.
 
 For each remote, in this order:
 

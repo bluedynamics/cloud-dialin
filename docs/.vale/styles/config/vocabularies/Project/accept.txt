@@ -26,4 +26,6 @@ keepalives
 kindnet
 netstack
 nftables
+rekey
+rekeys
 wireguard-go

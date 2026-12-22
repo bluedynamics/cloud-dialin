@@ -51,10 +51,11 @@ wg-quick down wg0 && wg-quick up wg0
 ```
 
 The restart starts a new handshake with new session keys.
-The gateway pod on the new server takes over the peer.
+The gateway pod on the new server then holds the peer.
 
 A live `wg set … endpoint` does not move the peer.
 The old pod's next probe pulls the remote back, because the old session keys are still valid.
+{ref}`redundancy-model-roaming` explains why.
 
 (move-a-peer-check)=
 ## Check the move

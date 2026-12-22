@@ -3,6 +3,10 @@
 This page defines the terms and acronyms of the documentation for cloud-dialin.
 
 ```{glossary}
+address state
+  The ConfigMap in which a gateway pod records the peers it holds, with their endpoints and last handshakes.
+  A pod that starts on the same gateway server reads it for the restart takeover.
+
 API
   Application programming interface.
   In cloud-dialin, the API is the set of Kubernetes resources the operator serves.
@@ -31,17 +35,21 @@ DNS
   Domain Name System.
   Kubernetes names its objects by DNS label rules.
 
+gateway
+  A `DialinGateway` that describes the gateway pods that remote sites dial in to, with their shared key and tunnel network.
+
 gateway server
-  A `DialinGateway` that describes the servers remote sites dial in to.
+  A node that runs a gateway pod of a gateway.
+  With a NodePort Service, remote sites dial in to its own fixed public address.
 
 handshake initiation gate
   A check on a gateway pod that decides whether the WireGuard device may send a handshake initiation to a peer.
   The gate blocks the initiation unless the peer sent data recently or the restart takeover expects it.
-  Without the gate, a pod that still holds a peer could pull the peer back from the pod that took it over.
+  Without the gate, a pod that still holds a peer could pull the remote back from the gateway server it moved to.
 
 hold
-  The state of a gateway pod that serves a peer.
-  A pod holds a peer while it carries the peer's calls.
+  The state of a gateway pod toward a peer that has sent it an authenticated packet within the gateway's `peerIdleTimeout`.
+  Only a pod that holds a peer probes the peer and carries its calls.
 
 ICMP
   Internet Control Message Protocol.
@@ -51,7 +59,8 @@ IP
   Internet Protocol.
 
 member
-  One gateway pod of a gateway server.
+  The gateway pod on one gateway server, seen as a part of its gateway.
+  Its member Lease tells the controller and the other pods whether it is alive.
 
 MTU
   Maximum transmission unit.
@@ -73,15 +82,21 @@ RBAC
   Role-based access control.
   The Kubernetes system that grants permissions through roles.
 
+restart takeover
+  The way a gateway pod that starts on a gateway server takes back the tunnels of the pod before it.
+  It waits until a datagram arrives from a peer's recorded endpoint.
+  Then it starts a handshake toward that endpoint.
+  It is the only case in which a gateway pod starts a session with a remote.
+
+roaming
+  The WireGuard behavior by which each end of a tunnel sends to the address of the last valid packet it decrypted.
+
 site
   A `DialinSite` that describes one remote location with its peers and ports.
 
 SYN
   Synchronize.
   The first packet of a TCP connection.
-
-takeover
-  The change of the gateway pod that holds a peer.
 
 TCP
   Transmission Control Protocol.
