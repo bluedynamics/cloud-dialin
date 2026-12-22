@@ -281,7 +281,7 @@ docs-mermaid: $(MERMAID_DIR)/.version-$(MERMAID_VERSION) ## Download the pinned 
 $(MERMAID_DIR)/.version-$(MERMAID_VERSION):
 	mkdir -p "$(MERMAID_DIR)"
 	curl -fsSL -o "$(MERMAID_DIR)/mermaid.tgz" "https://registry.npmjs.org/mermaid/-/mermaid-$(MERMAID_VERSION).tgz"
-	@actual="sha512-$$(openssl dgst -sha512 -binary "$(MERMAID_DIR)/mermaid.tgz" | base64 -w0)"; \
+	@actual="sha512-$$(openssl dgst -sha512 -binary "$(MERMAID_DIR)/mermaid.tgz" | openssl base64 -A)"; \
 	[ "$$actual" = "$(MERMAID_INTEGRITY)" ] || { \
 		echo "mermaid $(MERMAID_VERSION): integrity mismatch ($$actual)"; rm -f "$(MERMAID_DIR)/mermaid.tgz"; exit 1; }
 	tar -xzf "$(MERMAID_DIR)/mermaid.tgz" -C "$(MERMAID_DIR)" --strip-components=2 \
