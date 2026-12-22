@@ -122,7 +122,7 @@
         },
         {
           "refId": "E",
-          "expr": "dialin_site:availability:ratio_1d{namespace=~\"$namespace\", gateway=~\"$gateway\"}",
+          "expr": "max by (namespace, gateway, site) (dialin_site:availability:ratio_1d{namespace=~\"$namespace\", gateway=~\"$gateway\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -132,7 +132,7 @@
         },
         {
           "refId": "F",
-          "expr": "dialin_site:availability:ratio_7d{namespace=~\"$namespace\", gateway=~\"$gateway\"}",
+          "expr": "max by (namespace, gateway, site) (dialin_site:availability:ratio_7d{namespace=~\"$namespace\", gateway=~\"$gateway\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -142,7 +142,7 @@
         },
         {
           "refId": "G",
-          "expr": "dialin_site:availability:ratio_30d{namespace=~\"$namespace\", gateway=~\"$gateway\"}",
+          "expr": "max by (namespace, gateway, site) (dialin_site:availability:ratio_30d{namespace=~\"$namespace\", gateway=~\"$gateway\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -270,7 +270,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "dialin_gateway_member_up{namespace=~\"$namespace\", gateway=~\"$gateway\"}",
+          "expr": "max by (namespace, gateway, node) (dialin_gateway_member_up{namespace=~\"$namespace\", gateway=~\"$gateway\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -290,7 +290,7 @@
         },
         {
           "refId": "C",
-          "expr": "dialin_gateway_peers{namespace=~\"$namespace\", gateway=~\"$gateway\"}",
+          "expr": "max by (namespace, gateway, node) (dialin_gateway_peers{namespace=~\"$namespace\", gateway=~\"$gateway\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -300,7 +300,7 @@
         },
         {
           "refId": "D",
-          "expr": "dialin_gateway_takeover_seconds{namespace=~\"$namespace\", gateway=~\"$gateway\"}",
+          "expr": "max by (namespace, gateway, node) (dialin_gateway_takeover_seconds{namespace=~\"$namespace\", gateway=~\"$gateway\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"

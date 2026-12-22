@@ -247,7 +247,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "dialin_peer_connected{namespace=~\"$namespace\", gateway=~\"$gateway\", site=~\"$site\"}",
+          "expr": "max by (namespace, gateway, site, peer, node) (dialin_peer_connected{namespace=~\"$namespace\", gateway=~\"$gateway\", site=~\"$site\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -257,7 +257,7 @@
         },
         {
           "refId": "B",
-          "expr": "dialin_peer_held_pods{namespace=~\"$namespace\", gateway=~\"$gateway\", site=~\"$site\"}",
+          "expr": "max by (namespace, gateway, site, peer) (dialin_peer_held_pods{namespace=~\"$namespace\", gateway=~\"$gateway\", site=~\"$site\"})",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
