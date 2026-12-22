@@ -33,8 +33,25 @@ The controller generates it into the Secret `<gateway>-key`, in the data entry `
 This command writes a file that holds only the key:
 
 ```shell
-kubectl --namespace "$NAMESPACE" create secret generic "$GATEWAY-key" --dry-run=client --output yaml --from-literal=privateKey="$(kubectl --namespace "$NAMESPACE" get secret "$GATEWAY-key" --output jsonpath='{.data.privateKey}' | base64 --decode)" > "$GATEWAY-key-backup.yaml"
+kubectl --namespace "$NAMESPACE" get secret "$GATEWAY-key" --output jsonpath='{.data.privateKey}' | base64 --decode | kubectl --namespace "$NAMESPACE" create secret generic "$GATEWAY-key" --dry-run=client --output yaml --from-file=privateKey=/dev/stdin > "$GATEWAY-key-backup.yaml"
 ```
+
+The key passes through a pipe.
+It never appears on a command line, where the process list would show it to other users of the machine.
+
+Check the file before you rely on it.
+The first command derives the public key from the file with `wg pubkey` from the WireGuard tools.
+The second command prints the gateway's public key.
+
+```shell
+kubectl --namespace "$NAMESPACE" create --dry-run=client --filename "$GATEWAY-key-backup.yaml" --output jsonpath='{.data.privateKey}' | base64 --decode | wg pubkey
+kubectl --namespace "$NAMESPACE" get dialingateway "$GATEWAY" --output jsonpath='{.status.publicKey}'
+```
+
+Both commands print the same key.
+A backup command that could not read the Secret still writes a file, with an empty key.
+For such a file, `wg pubkey` prints `Key is not the correct length or format`.
+Correct the variables, and write the backup again.
 
 The file has no owner reference, no UID, and no resource version.
 That is deliberate.
@@ -87,15 +104,14 @@ Applying the backup then changes the Secret to the old key, and `KeyReady` becom
 
 Restore the old key before you create the gateway again:
 
-1. Delete the gateway, and check that the Secret `<gateway>-key` no longer exists:
+1. Delete the gateway, and wait until the Secret `<gateway>-key` no longer exists:
 
    ```shell
    kubectl --namespace "$NAMESPACE" delete dialingateway "$GATEWAY"
-   kubectl --namespace "$NAMESPACE" get secret "$GATEWAY-key"
+   kubectl --namespace "$NAMESPACE" wait --for=delete secret/"$GATEWAY-key" --timeout=60s
    ```
 
-   The second command must answer `NotFound`.
-   Wait and run it again while the Secret exists.
+   The second command returns once the garbage collector has deleted the Secret.
 
 2. Apply the backup:
 
@@ -103,7 +119,7 @@ Restore the old key before you create the gateway again:
    kubectl --namespace "$NAMESPACE" apply --filename "$GATEWAY-key-backup.yaml"
    ```
 
-3. Create the gateway from its file:
+3. Create the gateway again from its manifest, here saved as `gateway.yaml`:
 
    ```shell
    kubectl apply --filename gateway.yaml
@@ -214,9 +230,10 @@ kubectl --namespace "$NAMESPACE" get dialingateway "$GATEWAY" --output jsonpath=
 While `KeyReady` is `False`, the controller stops the reconcile.
 The DaemonSet, the pods, and `status.publicKey` stay as they were.
 The controller checks again every 10 seconds.
-Each reason has two ways out.
-Restore the Secret with the gateway's key, which keeps every remote's configuration.
-Or delete the gateway and create it again, which generates a new key and changes every remote's configuration.
+Each recovery below restores the gateway's key from a backup.
+Every remote's configuration then stays valid.
+Without a backup, delete the gateway and create it again.
+The new gateway generates a new key, and every remote needs its public key.
 
 (back-up-the-gateway-key-recover-missing)=
 ### `GeneratedKeyMissing`
@@ -254,7 +271,6 @@ If you keep more than one backup, pick the one whose public key matches the mess
 ### `SecretNotOwned`
 
 Another object controls the Secret `<gateway>-key`.
-A deleted gateway of the same name leaves such a Secret until the garbage collector removes it.
 The gateway does not use the Secret.
 The message names the owner.
 In this test, a ConfigMap was the owner:
@@ -263,10 +279,26 @@ In this test, a ConfigMap was the owner:
 Secret main-key is controlled by ConfigMap other, UID ff87b3c5-c5d1-4e71-94b0-b92e35c87c59, not by this gateway, which does not use it. If that owner was deleted, the garbage collector deletes the Secret and the gateway then continues.
 ```
 
+The recovery depends on whether the gateway has a `status.publicKey`.
+Read it:
+
+```shell
+kubectl --namespace "$NAMESPACE" get dialingateway "$GATEWAY" --output jsonpath='{.status.publicKey}'
+```
+
+**The gateway has a public key.**
 If the owner no longer exists, wait for the garbage collector.
 After it deleted the Secret, the condition becomes `GeneratedKeyMissing`, and the controller still creates nothing.
 Apply the backup file.
 If the owner exists, delete the Secret and apply the backup.
+
+**The gateway has no public key.**
+This happens when you create a gateway again while the old gateway's `<gateway>-key` still exists.
+The message then names a `DialinGateway` of the same name with the old UID.
+Once the garbage collector has deleted the Secret, the gateway generates a new key at its next check.
+Applying the backup afterward gives `GeneratedKeyChanged`.
+Restore the old key as {ref}`back-up-the-gateway-key-restore-recreated` shows: delete the gateway, apply the backup, and create the gateway again.
+If the owner is another object that still exists, delete the Secret yourself after you delete the gateway.
 
 (back-up-the-gateway-key-timing)=
 ## What to expect over time
