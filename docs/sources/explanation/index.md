@@ -15,4 +15,5 @@ These pages explain how cloud-dialin works and the reasons behind its design.
 :maxdepth: 1
 
 gateway-data-plane
+finding-a-gateway-pod
 ```

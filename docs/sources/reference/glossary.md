@@ -18,6 +18,11 @@ CNI
 CPU
   Central processing unit.
 
+CVE
+  Common Vulnerabilities and Exposures.
+  A public catalog of security flaws.
+  Each flaw has an identifier such as `CVE-2021-25740`.
+
 DNAT
   Destination network address translation.
   A kernel rule that rewrites the destination of a packet.

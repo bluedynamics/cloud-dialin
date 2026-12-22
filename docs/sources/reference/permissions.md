@@ -76,6 +76,7 @@ In a namespace of its own, that reach covers only the gateway's own Leases.
 
 Write access to EndpointSlices is a sensitive permission.
 The gateway pods hold it for the whole namespace.
+{ref}`finding-a-gateway-pod-sensitive` explains the risk and what limits it.
 
 (permissions-network-policies)=
 ## Network policies
