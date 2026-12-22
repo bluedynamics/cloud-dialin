@@ -72,7 +72,7 @@ Without `certManager.issuerRef`, the chart creates a self-signed issuer for it.
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `metrics.enabled` | boolean | `true` | Serves the controller's metrics over HTTPS on port 8443. TokenReview and SubjectAccessReview protect the endpoint. |
-| `metrics.readerSubjects` | array | `[]` | Subjects bound to the `metrics-reader` cluster role, for example the service account of Prometheus. |
+| `metrics.readerSubjects` | array | `[]` | Subjects bound to the ClusterRole `cloud-dialin-metrics-reader`, for example the ServiceAccount of Prometheus. |
 
 (chart-values-monitoring)=
 ## Monitoring
@@ -107,7 +107,8 @@ The custom resources of the Prometheus Operator and a Grafana sidecar belong to 
 | `monitoring.dashboards.annotations` | object | `{}` | Annotations of the dashboard ConfigMaps. |
 
 The `ServiceMonitor` scrapes over HTTPS with the token of the scraping service account.
-The controller accepts that token only from a subject bound to the `metrics-reader` cluster role.
+The controller accepts that token only from a subject bound to the ClusterRole `cloud-dialin-metrics-reader`.
+With another release name or `fullnameOverride`, the chart's full name replaces `cloud-dialin` in that name.
 List the service account in `metrics.readerSubjects`, or the scrape gets a 403 response.
 The `ServiceMonitor` sets `honorLabels: true`.
 The controller's series keep the gateway's `namespace` label.
