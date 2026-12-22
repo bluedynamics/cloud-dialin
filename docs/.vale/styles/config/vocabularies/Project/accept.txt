@@ -21,6 +21,7 @@ datagrams
 envtest
 gVisor
 keepalives
+kindnet
 netstack
 nftables
 wireguard-go

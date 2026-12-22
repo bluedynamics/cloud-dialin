@@ -86,6 +86,7 @@ kubectl annotate node dialin-tutorial-worker dialin.bluedynamics.eu/public-addre
 ```
 
 The command prints `node/dialin-tutorial-worker annotated`.
+{ref}`fixed-gateway-addresses-node-address` explains how the controller reads this annotation.
 
 (connect-a-site-install)=
 ## Install cloud-dialin
