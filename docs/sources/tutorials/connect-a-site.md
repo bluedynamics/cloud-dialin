@@ -205,7 +205,6 @@ echo "$REMOTE_PUBLIC_KEY"
 ```
 
 Notice that you see a 44-character key.
-The private key never leaves the container.
 
 (connect-a-site-create-the-site)=
 ## Create the site
@@ -349,9 +348,9 @@ Connecting to 10.33.0.1 (10.33.0.1:80)
 wget: can't connect to remote host (10.33.0.1): Connection refused
 ```
 
-The remote reaches nothing in your cluster.
+The remote cannot open a connection into your cluster.
 The gateway pod carries calls from the cluster into the tunnel.
-It refuses connections that come from the tunnel.
+It refuses connections from the tunnel to its own tunnel address.
 {ref}`gateway-data-plane-isolation` explains why.
 
 (connect-a-site-clean-up)=

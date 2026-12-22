@@ -6,6 +6,7 @@ This page defines the terms and acronyms of the documentation for cloud-dialin.
 address state
   The ConfigMap in which a gateway pod records the peers it holds, with their endpoints and last handshakes.
   A pod that starts on the same gateway server reads it for the restart takeover.
+  Behind a NodePort Service, a replacement machine with the same address reads it too.
 
 API
   Application programming interface.
@@ -51,12 +52,24 @@ hold
   The state of a gateway pod toward a peer that has sent it an authenticated packet within the gateway's `peerIdleTimeout`.
   Only a pod that holds a peer probes the peer and carries its calls.
 
+HTML
+  HyperText Markup Language.
+  The format of web pages, such as the pages of this documentation.
+
+HTTPS
+  Hypertext Transfer Protocol Secure.
+  The encrypted form of the protocol of the web.
+
 ICMP
   Internet Control Message Protocol.
   The protocol of pings and of error reports about IP packets.
 
 IP
   Internet Protocol.
+
+JSON
+  JavaScript Object Notation.
+  A text format for structured data.
 
 member
   The gateway pod on one gateway server, seen as a part of its gateway.

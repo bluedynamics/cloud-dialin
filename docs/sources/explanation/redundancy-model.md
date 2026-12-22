@@ -15,7 +15,7 @@ It covers the following topics:
 
 - where the redundancy comes from
 - roaming, and what it means for pods that share one key
-- why a gateway pod does not start handshakes
+- why a gateway pod does not start sessions
 - the restart takeover
 - a peer that the gateway adds back without a session
 - why the gateway addresses stay fixed
@@ -133,7 +133,7 @@ It returns to the old server.
 {doc}`/how-to/migrate-from-wireguard` removes each remote from the old server before the move for this reason.
 
 (redundancy-model-no-handshake)=
-## Why a gateway pod does not start handshakes
+## Why a gateway pod does not start sessions
 
 A handshake from a gateway pod pulls the remote to that pod's server.
 The remote may have moved to another server by then.
@@ -211,7 +211,7 @@ The handshake cannot pull the remote away from another server.
 
 The wait of 100 milliseconds lets the pod first answer a handshake that the remote starts at the same moment.
 A remote that restarted begins with a handshake.
-A remote whose session is older than 2 minutes sends one right behind its keepalive.
+A remote that started a session older than 2 minutes sends one right behind its keepalive.
 Two handshakes that cross fail on both sides.
 WireGuard retries only after 5 seconds.
 
@@ -249,7 +249,7 @@ The pods add the peer back without a session and without an endpoint.
 The remote still uses its old session.
 No pod can decrypt its keepalives.
 The pods give such a peer no takeover.
-The rule against handshakes keeps the restart takeover as its single exception.
+The rule against new sessions keeps the restart takeover as its single exception.
 
 The peer comes back when its remote starts a new handshake.
 A remote that started its session does so at its rekey, within about 2 minutes.
@@ -273,7 +273,7 @@ The operator never moves an address between servers.
 Each gateway server keeps its own address.
 The platform provides the addresses: dedicated servers with their own addresses, or cloud instances with a static address.
 
-A platform may still move an address, for example to a replacement machine.
+A platform may still give the address of a failed server to a replacement machine.
 Behind a NodePort Service, the address state belongs to the address.
 The pod on the new machine reads it and takes the tunnels over, like a restarted pod.
 
@@ -296,7 +296,7 @@ A gateway on such nodes can set `spec.zoneLabel` to `topology.kubernetes.io/regi
 A peer counts toward the zone of the server that holds it.
 The condition `ZoneRedundant` is true when the site's connected peers sit in two zones or more.
 A peer on a node without the zone label counts toward no zone.
-The gateway then reports `Degraded` with the reason `ZoneLabelMissing`.
+Such a node also makes the gateway report `Degraded` with the reason `ZoneLabelMissing`.
 
 A remote that dials a round-robin DNS name lands on a server by chance.
 With three peers and two zones, a quarter of all sites end up with all peers in one zone.
@@ -377,7 +377,7 @@ A site needs at least two peers for any redundancy.
 The spread over zones depends on the remote configurations.
 The operator only reports it.
 Moving a peer takes a restart of the remote's interface.
-The shared key needs the rule against handshakes.
+The shared key needs the rule against new sessions.
 That rule leaves gaps.
 
 (redundancy-model-limits)=

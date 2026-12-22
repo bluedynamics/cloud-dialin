@@ -66,7 +66,8 @@ Its own address in that network is the gateway's tunnel address, for example `10
 The device delivers packets only to the tunnel addresses of the peers.
 The process uses this network through Go calls such as `DialContext`.
 The call needs no network interface, no route, and no privilege.
-The gateway pods run with all capabilities dropped, see {ref}`permissions-security-context`.
+The gateway pods run with all capabilities dropped.
+{ref}`permissions-security-context` lists their security settings.
 
 (gateway-data-plane-call)=
 ## The path of one call
@@ -164,7 +165,8 @@ TCP on both ends keeps its segments within the tunnel MTU, whatever MTU the remo
 (gateway-data-plane-isolation)=
 ## Why the tunnels stay isolated
 
-A gateway must not let one remote reach another remote, the cluster, or the gateway itself.
+A gateway must not let one remote reach another remote or the cluster.
+A remote must not open a connection to the gateway itself either.
 In this design, the isolation follows from what the process lacks.
 gVisor forwards no packets.
 Its only network interface is the WireGuard device.
@@ -235,10 +237,12 @@ It needs no restart and rewrites no file.
 The pod removes a peer whose tunnel address changes and adds it again.
 That drops the session of this one peer.
 A setup that rewrites a configuration file and restarts the interface drops every session on every change.
-A change of the gateway's own settings replaces the pods instead, one server at a time.
+A change of a gateway setting that the pods run with replaces the pods instead, one server at a time.
+Examples are `peerIdleTimeout`, `probe`, and `podTemplate`.
+A change of `service` or `networkPolicy` leaves the pods running.
 
 The same mechanism serves a rule of the redundancy model.
-A gateway pod starts no handshake towards a peer it does not hold.
+A gateway pod starts no handshake toward a peer it does not hold.
 Such a handshake would pull the remote away from the pod that serves it.
 No peer gets an endpoint from the configuration.
 When a pod lets go of a peer, it removes the peer and adds it back unchanged, in one `IpcSet`.
