@@ -101,6 +101,7 @@ Each pod writes the EndpointSlices of the site Services that it serves.
 A site Service has no selector.
 These slices are its only endpoints.
 Each slice has one endpoint, the pod, and one port for each site port.
+{doc}`/explanation/finding-a-gateway-pod` explains how the Service uses the slices and why the pods write them.
 
 The name of a slice is `<serviceName>.<identity>`.
 The `serviceName` is the name of the site's Service.
