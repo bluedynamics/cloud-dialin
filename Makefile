@@ -339,11 +339,6 @@ HELM_PLUGINS_DIR := $(LOCALBIN)/helm-plugins
 ## Tool Versions
 CONTROLLER_TOOLS_VERSION ?= v0.23.0
 CRD_REF_DOCS_VERSION ?= v0.3.0
-
-.PHONY: crd-ref-docs
-crd-ref-docs: $(CRD_REF_DOCS) ## Download crd-ref-docs locally if necessary.
-$(CRD_REF_DOCS): | $(LOCALBIN)
-	$(call go-install-tool,$(CRD_REF_DOCS),github.com/elastic/crd-ref-docs,$(CRD_REF_DOCS_VERSION))
 HELM_VERSION ?= v4.3.3
 GORELEASER_VERSION ?= v2.20.6
 KIND_VERSION ?= v0.32.0
@@ -380,6 +375,11 @@ $(ACTIONLINT): | $(LOCALBIN)
 vale: $(VALE) ## Download Vale locally if necessary.
 $(VALE): | $(LOCALBIN)
 	$(call go-install-tool,$(VALE),github.com/vale-cli/vale/v3/cmd/vale,$(VALE_VERSION))
+
+.PHONY: crd-ref-docs
+crd-ref-docs: $(CRD_REF_DOCS) ## Download crd-ref-docs locally if necessary.
+$(CRD_REF_DOCS): | $(LOCALBIN)
+	$(call go-install-tool,$(CRD_REF_DOCS),github.com/elastic/crd-ref-docs,$(CRD_REF_DOCS_VERSION))
 
 .PHONY: goreleaser
 goreleaser: $(GORELEASER) ## Download goreleaser locally if necessary.
