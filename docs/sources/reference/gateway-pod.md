@@ -131,13 +131,6 @@ List them with a label selector:
 kubectl get endpointslices -l dialin.bluedynamics.eu/gateway=main,dialin.bluedynamics.eu/node=node-a
 ```
 
-Older versions named a slice `<serviceName>.<node>`.
-These slices go by themselves:
-
-- A pod's first sync deletes the slices that carry its node's label.
-- The delete for a dead member selects slices by the pod label.
-- The controller's orphan sweep selects them by the node label.
-
 ```{warning}
 Never copy a gateway's EndpointSlice by hand.
 On Cilium, deleting one of two slices that name the same pod IP drops that pod from the Service until the remaining slice changes.

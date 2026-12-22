@@ -6,8 +6,11 @@ CPU
 CVE
 DNAT
 DNS
+HTML
+HTTPS
 ICMP
 IP
+JSON
 MTU
 NAT
 RBAC
@@ -25,7 +28,6 @@ gVisor
 keepalives
 kindnet
 netstack
-nftables
 rekey
 rekeys
 wireguard-go

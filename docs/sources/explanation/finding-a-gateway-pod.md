@@ -259,10 +259,9 @@ The name protects them too.
 The API server carries out the delete of a collection in two steps.
 It lists the matching slices and then deletes each one by name.
 A slice created between the two steps under a listed name would go too.
-Two starts never share a slice name.
-A listed name never belongs to a slice of the next start.
 The name changes with every start.
-The labels identify the slices of a node or of a start.
+Two starts of one pod share a slice name only when their six random digits match.
+The chance of that is 1 in 16,777,216.
 
 One case escapes both deletes.
 A pod can die before its Lease names its identity.
@@ -270,6 +269,8 @@ No delete for a dead holder then selects its slices.
 When no new pod starts on that node, no start deletes them by their node label either.
 Every 60 seconds the controller deletes the gateway's slices whose node label names no node of the gateway.
 A node with a live member counts as a node of the gateway.
+A node that matches the gateway's `nodeSelector` counts too, even when it has failed.
+The slices on such a node stay until a pod starts there again or the node leaves the gateway.
 
 (finding-a-gateway-pod-cilium)=
 ## Why the order matters on Cilium

@@ -28,7 +28,7 @@ NAMESPACE=docs
 (fixed-gateway-addresses-plan)=
 ## Plan four servers with four addresses
 
-An address cannot move once remotes use it.
+An address cannot move to another gateway server once remotes use it.
 Plan for four gateway servers with four fixed addresses.
 Spread them over the zones your sites need.
 See {doc}`spread-peers-over-zones` for the zones.
@@ -61,7 +61,7 @@ Nodes on a cloud provider carry an `ExternalIP`.
 On other clusters, annotate each gateway node with the address that remotes dial:
 
 ```shell
-kubectl annotate node node-a dialin.bluedynamics.eu/public-address=203.0.113.10
+kubectl annotate node node-a dialin.bluedynamics.eu/public-address=203.0.113.10 --overwrite
 kubectl annotate node node-b dialin.bluedynamics.eu/public-address=203.0.113.11 --overwrite
 ```
 
