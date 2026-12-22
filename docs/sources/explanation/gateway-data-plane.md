@@ -102,6 +102,7 @@ A call from a cluster workload to a site travels through these stages.
 1. The caller connects to the site's Service.
    The cluster's data plane sends the connection to `podIP:20001` on a gateway pod that holds a peer of the site.
    This listener is an ordinary kernel TCP socket.
+   {doc}`finding-a-gateway-pod` explains how the Service finds the pod.
 2. The proxy accepts the connection.
    It picks a peer of the site in round-robin order, here peer A.
    It considers only the peers that this pod holds and that pass the probes of this port.

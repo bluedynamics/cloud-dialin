@@ -16,4 +16,5 @@ These pages explain how cloud-dialin works and the reasons behind its design.
 
 gateway-data-plane
 finding-a-gateway-pod
+redundancy-model
 ```
