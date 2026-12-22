@@ -111,7 +111,9 @@ Use the key that your load balancer implementation documents.
 
 `spec.service.type` is immutable.
 To change the type, delete the gateway and create it again.
-Back up the key first, as {ref}`back-up-the-gateway-key-backup` shows.
+A gateway that you create again generates a new key at once.
+Back up the key first, and restore it before you create the gateway again.
+{ref}`back-up-the-gateway-key-restore-recreated` shows the order.
 
 With a load balancer, the load balancer picks the pod.
 A remote no longer chooses its server.

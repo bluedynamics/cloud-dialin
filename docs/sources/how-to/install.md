@@ -155,7 +155,8 @@ Helm never deletes them.
 
 ```{warning}
 Deleting the custom resource definitions deletes every gateway and site in the cluster and their generated keys.
-Back up the keys first, as {ref}`back-up-the-gateway-key-backup` shows.
+Back up the keys first.
+Restore each key before you create its gateway again, as {ref}`back-up-the-gateway-key-restore-recreated` shows.
 ```
 
 Delete the definitions only when you remove cloud-dialin for good:
