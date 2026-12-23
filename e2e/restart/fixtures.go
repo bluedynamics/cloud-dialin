@@ -141,6 +141,7 @@ type harness struct {
 	remoteImage  string // the image of the remotes and of the pods that call the site
 	cs           kubernetes.Interface
 	api          client.Client    // for the DialinGateway and the DialinSite
+	gatewayPub   wgdev.Key        // the public key of the gateway, which the remotes' peer has
 	gatewayPorts map[string]int32 // the site's gateway port per port name, from its status
 	worker1      string           // the node whose gateway pod the tests restart
 	worker1IP    netip.Addr       // its InternalIP: the gateway's public address and remote A's endpoint
@@ -175,16 +176,9 @@ func newRemote(t *testing.T, name, node, address, body, allowedIPs string) *remo
 	}
 }
 
-// setup creates the namespace afresh with the gateway's key Secret, the
-// DialinGateway, the DialinSites acme, of remotes A and B, and other, of
-// remote C, and the caller pod; the controller renders the gateway's pods and
-// objects from them. It waits until the controller has accepted both sites,
-// acme first, so that acme's gateway ports are the first of the range, and
-// until the DaemonSet runs on all gateway nodes. It starts the remotes, and
-// waits until worker-1's gateway reports remote A with ProbeOK.
-// The remotes are removed when the test ends; the namespace stays for
-// inspection until the next run.
-func setup(t *testing.T) *harness {
+// newHarness returns the test's view of the cluster without a change to it:
+// the clients, the node names, worker-1's address and the CNI.
+func newHarness(t *testing.T) *harness {
 	t.Helper()
 	cluster := requireEnv(t, "KIND_CLUSTER")
 	remoteImage := requireEnv(t, "REMOTE_IMG")
@@ -196,10 +190,26 @@ func setup(t *testing.T) *harness {
 	}
 	h.worker1IP = h.nodeIP(t, h.worker1)
 	h.cilium = h.hasCilium(t)
+	return h
+}
+
+// setup creates the namespace afresh with the gateway's key Secret, the
+// DialinGateway, the DialinSites acme, of remotes A and B, and other, of
+// remote C, and the caller pod; the controller renders the gateway's pods and
+// objects from them. It waits until the controller has accepted both sites,
+// acme first, so that acme's gateway ports are the first of the range, and
+// until the DaemonSet runs on all gateway nodes. It starts the remotes, and
+// waits until worker-1's gateway reports remote A with ProbeOK.
+// The remotes are removed when the test ends; the namespace stays for
+// inspection until the next run.
+func setup(t *testing.T) *harness {
+	t.Helper()
+	h := newHarness(t)
 	h.remoteA = newRemote(t, "dialin-remote", h.worker1, "10.33.0.5", "remote-a", isolationAllowedIPs)
 	h.remoteB = newRemote(t, "dialin-remote-b", h.worker3, "10.33.0.6", "remote-b", "")
 	h.remoteC = newRemote(t, "dialin-remote-c", h.worker4, "10.33.0.7", "remote-c", "")
 	gatewayKey := generateKey(t)
+	h.gatewayPub = gatewayKey.PublicKey()
 
 	for _, r := range h.remotes() {
 		// A leftover remote is from an earlier run.
@@ -214,16 +224,16 @@ func setup(t *testing.T) *harness {
 	h.createKeySecret(t, gatewayKey)
 	h.annotateGatewayNodes(t)
 	h.createGateway(t)
-	h.create(t, newSite(siteName, []*remote{h.remoteA, h.remoteB}, sitePorts))
+	h.create(t, newSite(siteName, remotePeers(h.remoteA, h.remoteB), sitePorts))
 	h.createPod(t, namespace, callerName, nil, h.worker2)
 	h.gatewayPorts = h.waitSiteAccepted(t, siteName, sitePorts)
-	h.create(t, newSite(otherSiteName, []*remote{h.remoteC}, otherSitePorts))
+	h.create(t, newSite(otherSiteName, remotePeers(h.remoteC), otherSitePorts))
 	otherPorts := h.waitSiteAccepted(t, otherSiteName, otherSitePorts)
 	if err := h.waitRollout(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	for _, r := range h.remotes() {
-		h.startRemote(t, r, gatewayKey.PublicKey())
+		h.startRemote(t, r, h.gatewayPub)
 	}
 	h.waitPodRunning(t, namespace, callerName)
 	p := h.waitProbeOK(t, 60*time.Second)
@@ -400,13 +410,23 @@ func (h *harness) createGateway(t *testing.T) {
 	})
 }
 
-// newSite returns the DialinSite name of the gateway with a peer per remote
-// and the ports.
-func newSite(name string, remotes []*remote, ports []sitePort) *v1alpha1.DialinSite {
-	peers := make([]v1alpha1.SitePeer, 0, len(remotes))
-	for _, r := range remotes {
-		peers = append(peers, v1alpha1.SitePeer{PublicKey: r.pub.String(), Address: r.address})
+// sitePeer returns r's peer in a DialinSite.
+func (r *remote) sitePeer() v1alpha1.SitePeer {
+	return v1alpha1.SitePeer{PublicKey: r.pub.String(), Address: r.address}
+}
+
+// remotePeers returns a site's peers for the remotes rs.
+func remotePeers(rs ...*remote) []v1alpha1.SitePeer {
+	peers := make([]v1alpha1.SitePeer, 0, len(rs))
+	for _, r := range rs {
+		peers = append(peers, r.sitePeer())
 	}
+	return peers
+}
+
+// newSite returns the DialinSite name of the gateway with the peers and the
+// ports.
+func newSite(name string, peers []v1alpha1.SitePeer, ports []sitePort) *v1alpha1.DialinSite {
 	specPorts := make([]v1alpha1.SitePort, 0, len(ports))
 	for _, p := range ports {
 		specPorts = append(specPorts, v1alpha1.SitePort{Name: p.name, Port: p.servicePort, TargetPort: p.targetPort})

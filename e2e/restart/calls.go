@@ -23,13 +23,14 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 )
 
-// callLoop is the shell loop of startCalls; $1 is its directory, $2 the URL.
+// callLoop is the shell loop of startCallsTo; $1 is its directory, $2 the URL.
 // It calls the URL every 100 ms until the file stop appears, appends
 // "ok <body>" or "fail <epoch seconds>" per call to the file log, and creates the file done
 // when it ends. It runs detached, so no kubectl exec has to stay open.
@@ -92,27 +93,37 @@ func (h *harness) call(ctx context.Context, url string) (string, error) {
 	return strings.TrimSpace(out), nil
 }
 
-// callsSettle calls url from the caller pod until n calls in a row answer
-// want. It returns the time the last of those calls ended, together with
-// the descriptions of the earlier calls that did not answer want. At the
-// deadline it gives up, cancelling a call in flight, and returns an error
-// that lists the calls that did not answer want.
+// callsSettle is callsSettleIn with the one body want.
 func (h *harness) callsSettle(ctx context.Context, url, want string, n int,
+	deadline time.Time) (time.Time, []string, error) {
+	return h.callsSettleIn(ctx, url, []string{want}, n, deadline)
+}
+
+// callsSettleIn calls url from the caller pod until n calls in a row answer
+// one of want. It returns the time the last of those calls ended, together
+// with the descriptions of the earlier calls that did not answer one of
+// want. At the deadline it gives up, cancelling a call in flight, and returns
+// an error that lists the calls that did not answer one of want.
+func (h *harness) callsSettleIn(ctx context.Context, url string, want []string, n int,
 	deadline time.Time) (time.Time, []string, error) {
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
+	wanted := fmt.Sprintf("one of %q", want)
+	if len(want) == 1 {
+		wanted = fmt.Sprintf("%q", want[0])
+	}
 	var misses []string
 	for inARow := 0; ; {
 		body, err := h.call(ctx, url)
 		switch {
-		case err == nil && body == want:
+		case err == nil && slices.Contains(want, body):
 			inARow++
 			if inARow == n {
 				return time.Now(), misses, nil
 			}
 		case ctx.Err() != nil:
-			return time.Time{}, misses, fmt.Errorf("no %d calls in a row answered %q by the deadline; "+
-				"the calls that did not: %s", n, want, strings.Join(misses, "; "))
+			return time.Time{}, misses, fmt.Errorf("no %d calls in a row answered %s by the deadline; "+
+				"the calls that did not: %s", n, wanted, strings.Join(misses, "; "))
 		default:
 			inARow = 0
 			misses = append(misses, fmt.Sprintf("body %q, error %v", body, err))
@@ -120,13 +131,18 @@ func (h *harness) callsSettle(ctx context.Context, url, want string, n int,
 	}
 }
 
-// startCalls starts a loop in the caller pod that calls siteURL every 100 ms.
+// startCalls is startCallsTo with siteURL.
+func (h *harness) startCalls(t *testing.T) (stop func() (ok, failed int, bodies map[string]int)) {
+	t.Helper()
+	return h.startCallsTo(t, siteURL)
+}
+
+// startCallsTo starts a loop in the caller pod that calls url every 100 ms.
 // stop ends it after its running call and returns the calls that succeeded,
 // those that failed, and the successful calls per body. A test that ends
 // before it calls stop ends the loop in its cleanup.
-func (h *harness) startCalls(t *testing.T) (stop func() (ok, failed int, bodies map[string]int)) {
+func (h *harness) startCallsTo(t *testing.T, url string) (stop func() (ok, failed int, bodies map[string]int)) {
 	t.Helper()
-	const url = siteURL
 	dir := fmt.Sprintf("/tmp/calls-%d", time.Now().UnixNano())
 	if _, err := h.inCaller(t.Context(), "sh", "-c", callLoop, "sh", dir, url); err != nil {
 		t.Fatalf("start the calls to %s: %v", url, err)

@@ -23,16 +23,12 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/util/wait"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/bluedynamics/cloud-dialin/api/v1alpha1"
 )
@@ -129,7 +125,7 @@ func TestIsolation(t *testing.T) {
 	h := setup(t)
 	h.waitSiteSlices(t)
 	inSite := func(args ...string) (string, error) {
-		out, err := docker(t.Context(), append([]string{"exec", h.remoteA.name, "ip", "netns", "exec", "site"}, args...)...)
+		out, err := siteExec(t.Context(), h.remoteA.name, args...)
 		return strings.TrimSpace(string(out)), err
 	}
 
@@ -226,7 +222,6 @@ func TestDrainKeepsCallsWorking(t *testing.T) {
 func TestNodeOutageStopsCalls(t *testing.T) {
 	h := setup(t)
 	h.waitSiteSlices(t)
-	h.requireNoDNSOn(t, h.worker1)
 	// The status follows the address state, which lags behind the slices; the
 	// outage's checks below must see the status change, not its start.
 	if _, err := h.waitStatus(t.Context(), time.Now(), 60*time.Second, h.healthyChecks()...); err != nil {
@@ -236,12 +231,6 @@ func TestNodeOutageStopsCalls(t *testing.T) {
 	pod := h.gatewayPodOn(t, h.worker1)
 	releasedBefore := h.releasedTotal(t, pod, h.remoteA)
 
-	t.Cleanup(func() {
-		// Also after a failure: a frozen node breaks every later test.
-		if err := unpauseNode(context.Background(), h.worker1); err != nil {
-			t.Errorf("%v; unpause it by hand", err)
-		}
-	})
 	// failPaused unpauses worker-1 before the diagnostics, which read its
 	// pod's log and status.
 	failPaused := func(format string, args ...any) {
@@ -252,10 +241,7 @@ func TestNodeOutageStopsCalls(t *testing.T) {
 		h.dumpDiagnostics(t)
 		t.Fatalf(format, args...)
 	}
-	pausedAt := time.Now()
-	if out, err := docker(t.Context(), "pause", h.worker1); err != nil {
-		failPaused("docker pause %s: %v: %s", h.worker1, err, out)
-	}
+	pausedAt := h.pauseNodes(t, h.worker1)
 	outageChecks := h.outageChecks()
 	outageStatus := h.startStatusWait(t.Context(), pausedAt, 30*time.Second, outageChecks...)
 	gone, name, err := h.waitSlice(t.Context(), h.worker1, 250*time.Millisecond, time.Until(pausedAt.Add(15*time.Second)),
@@ -334,165 +320,6 @@ func TestNodeOutageStopsCalls(t *testing.T) {
 		pod.Name, clock(p.LastHandshake), p.ProbeOK, released)
 }
 
-// statusCheck is a test of acme's and the gateway's status, with what it
-// tests.
-type statusCheck struct {
-	what string
-	ok   func(*v1alpha1.DialinSite, *v1alpha1.DialinGateway) bool
-}
-
-// healthyChecks are what acme's and the gateway's status show before the
-// outage: both remotes connected, acme neither degraded nor in one zone
-// only, worker-1's endpoint ready, and the gateway not degraded.
-func (h *harness) healthyChecks() []statusCheck {
-	return []statusCheck{
-		peerIs(h.remoteA, "remote A", v1alpha1.PeerConnected),
-		peerIs(h.remoteB, "remote B", v1alpha1.PeerConnected),
-		{siteName + " Degraded=False", func(site *v1alpha1.DialinSite, _ *v1alpha1.DialinGateway) bool {
-			return meta.IsStatusConditionFalse(site.Status.Conditions, v1alpha1.ConditionDegraded)
-		}},
-		{siteName + " ZoneRedundant=True", func(site *v1alpha1.DialinSite, _ *v1alpha1.DialinGateway) bool {
-			return meta.IsStatusConditionTrue(site.Status.Conditions, v1alpha1.ConditionZoneRedundant)
-		}},
-		h.worker1EndpointReady(true),
-		{"gateway Degraded=False", func(_ *v1alpha1.DialinSite, gw *v1alpha1.DialinGateway) bool {
-			return meta.IsStatusConditionFalse(gw.Status.Conditions, v1alpha1.ConditionDegraded)
-		}},
-	}
-}
-
-// outageChecks are what the controller must report while worker-1 is
-// paused: remote A ServerDown, acme Degraded with PeerMissing and not
-// zone-redundant, worker-1's endpoint not ready, and the gateway Degraded
-// with MemberDown.
-func (h *harness) outageChecks() []statusCheck {
-	return []statusCheck{
-		peerIs(h.remoteA, "remote A", v1alpha1.PeerServerDown),
-		{siteName + " Degraded=True (PeerMissing)", func(site *v1alpha1.DialinSite, _ *v1alpha1.DialinGateway) bool {
-			return hasCondition(site.Status.Conditions, v1alpha1.ConditionDegraded, metav1.ConditionTrue,
-				v1alpha1.ReasonPeerMissing)
-		}},
-		{siteName + " ZoneRedundant=False", func(site *v1alpha1.DialinSite, _ *v1alpha1.DialinGateway) bool {
-			return meta.IsStatusConditionFalse(site.Status.Conditions, v1alpha1.ConditionZoneRedundant)
-		}},
-		h.worker1EndpointReady(false),
-		{"gateway Degraded=True (MemberDown)", func(_ *v1alpha1.DialinSite, gw *v1alpha1.DialinGateway) bool {
-			return hasCondition(gw.Status.Conditions, v1alpha1.ConditionDegraded, metav1.ConditionTrue,
-				v1alpha1.ReasonMemberDown)
-		}},
-	}
-}
-
-// peerIs is the check that acme's status shows remote r, called name, in
-// state.
-func peerIs(r *remote, name, state string) statusCheck {
-	is := func(site *v1alpha1.DialinSite, _ *v1alpha1.DialinGateway) bool {
-		p := sitePeerStatus(site, r)
-		return p != nil && p.State == state
-	}
-	return statusCheck{name + " " + state + " on " + siteName, is}
-}
-
-// worker1EndpointReady is the check that the gateway's status lists
-// worker-1's endpoint with ready.
-func (h *harness) worker1EndpointReady(ready bool) statusCheck {
-	is := func(_ *v1alpha1.DialinSite, gw *v1alpha1.DialinGateway) bool {
-		i := slices.IndexFunc(gw.Status.Endpoints, func(ep v1alpha1.GatewayEndpoint) bool { return ep.Node == h.worker1 })
-		return i >= 0 && gw.Status.Endpoints[i].Ready == ready
-	}
-	return statusCheck{fmt.Sprintf("endpoint of %s ready: %t", h.worker1, ready), is}
-}
-
-// startStatusWait runs waitStatus in a goroutine, so that it times the
-// checks from since while the test goes on; result returns its result. The
-// goroutine ends with ctx at the latest and never touches the test.
-func (h *harness) startStatusWait(ctx context.Context, since time.Time, timeout time.Duration,
-	checks ...statusCheck) (result func() ([]time.Time, error)) {
-	type waited struct {
-		first []time.Time
-		err   error
-	}
-	done := make(chan waited, 1)
-	go func() {
-		first, err := h.waitStatus(ctx, since, timeout, checks...)
-		done <- waited{first, err}
-	}()
-	return func() ([]time.Time, error) {
-		r := <-done
-		return r.first, r.err
-	}
-}
-
-// waitStatus reads acme's and the gateway's status every 250 ms until every
-// check holds in one read, and returns when each check held first, zero for
-// one that never did. After since plus timeout it returns an error with the
-// checks that do not hold and the last status.
-func (h *harness) waitStatus(ctx context.Context, since time.Time, timeout time.Duration,
-	checks ...statusCheck) ([]time.Time, error) {
-	first := make([]time.Time, len(checks))
-	var (
-		site    v1alpha1.DialinSite
-		gw      v1alpha1.DialinGateway
-		failing []string
-		lastErr error
-	)
-	err := wait.PollUntilContextTimeout(ctx, 250*time.Millisecond, time.Until(since.Add(timeout)), true,
-		func(ctx context.Context) (bool, error) {
-			// A read decodes into the object; fields a new status omits must
-			// not keep the values of the read before.
-			site, gw = v1alpha1.DialinSite{}, v1alpha1.DialinGateway{}
-			lastErr = errors.Join(
-				h.api.Get(ctx, client.ObjectKey{Namespace: namespace, Name: siteName}, &site),
-				h.api.Get(ctx, client.ObjectKey{Namespace: namespace, Name: gatewayName}, &gw))
-			if lastErr != nil {
-				return false, nil
-			}
-			now := time.Now()
-			failing = failing[:0]
-			for i, c := range checks {
-				if !c.ok(&site, &gw) {
-					failing = append(failing, c.what)
-				} else if first[i].IsZero() {
-					first[i] = now
-				}
-			}
-			return len(failing) == 0, nil
-		})
-	if err != nil {
-		return first, fmt.Errorf("not within %s: %s (last error %v; last status of %s %s; of the gateway %s)",
-			timeout, strings.Join(failing, ", "), lastErr, siteName, asJSON(site.Status), asJSON(gw.Status))
-	}
-	return first, nil
-}
-
-// logStatusTimes logs, prefixed with phase, when each check held first,
-// counted from since.
-func logStatusTimes(t *testing.T, phase string, since time.Time, checks []statusCheck, first []time.Time) {
-	t.Helper()
-	for i, c := range checks {
-		if first[i].IsZero() {
-			t.Logf("%s: %s did not hold", phase, c.what)
-			continue
-		}
-		t.Logf("%s: %s %.1fs after %s", phase, c.what, first[i].Sub(since).Seconds(), since.Format(time.TimeOnly))
-	}
-}
-
-// sitePeerStatus returns r's entry in site's status, nil when it has none.
-func sitePeerStatus(site *v1alpha1.DialinSite, r *remote) *v1alpha1.SitePeerStatus {
-	i := slices.IndexFunc(site.Status.Peers, func(p v1alpha1.SitePeerStatus) bool { return p.PublicKey == r.pub.String() })
-	if i < 0 {
-		return nil
-	}
-	return &site.Status.Peers[i]
-}
-
-// hasCondition tells whether conditions have typ with status and reason.
-func hasCondition(conditions []metav1.Condition, typ string, status metav1.ConditionStatus, reason string) bool {
-	c := meta.FindStatusCondition(conditions, typ)
-	return c != nil && c.Status == status && c.Reason == reason
-}
-
 // requireNoDNSOn fails the test when a cluster DNS pod runs on node: pausing
 // the node would then break the caller's name lookups, not the gateway.
 func (h *harness) requireNoDNSOn(t *testing.T, node string) {
@@ -510,6 +337,39 @@ func (h *harness) requireNoDNSOn(t *testing.T, node string) {
 	}
 }
 
+// pauseNodes freezes the containers of nodes with docker pause and returns
+// the time after the last pause. It fails the test when a cluster DNS pod
+// runs on one of them. It unpauses them when the test ends, also after a
+// failure: a frozen node breaks every later test. The cleanup is registered
+// before the first pause, so that no failure in between leaves a node frozen.
+func (h *harness) pauseNodes(t *testing.T, nodes ...string) time.Time {
+	t.Helper()
+	for _, node := range nodes {
+		h.requireNoDNSOn(t, node)
+	}
+	t.Cleanup(func() {
+		for _, node := range nodes {
+			if err := unpauseNode(context.Background(), node); err != nil {
+				t.Errorf("%v; unpause it by hand", err)
+			}
+		}
+	})
+	for _, node := range nodes {
+		if out, err := docker(t.Context(), "pause", node); err != nil {
+			// The diagnostics read the pods' logs and status, so the nodes
+			// paused so far are unpaused first.
+			for _, paused := range nodes {
+				if err := unpauseNode(context.Background(), paused); err != nil {
+					t.Logf("%v", err)
+				}
+			}
+			h.dumpDiagnostics(t)
+			t.Fatalf("docker pause %s: %v: %s", node, err, out)
+		}
+	}
+	return time.Now()
+}
+
 // unpauseNode unpauses node's container if it is paused.
 func unpauseNode(ctx context.Context, node string) error {
 	out, err := docker(ctx, "inspect", "-f", "{{.State.Paused}}", node)
@@ -523,6 +383,13 @@ func unpauseNode(ctx context.Context, node string) error {
 		return fmt.Errorf("docker unpause %s: %w: %s", node, err, out)
 	}
 	return nil
+}
+
+// siteExec runs command in the network namespace site of the remote
+// container, where its tunnel and its servers are, and returns the combined
+// output.
+func siteExec(ctx context.Context, container string, command ...string) ([]byte, error) {
+	return docker(ctx, append([]string{"exec", container, "ip", "netns", "exec", "site"}, command...)...)
 }
 
 // sleep waits for d, and fails the test if it ends first.

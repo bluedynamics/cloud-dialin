@@ -92,7 +92,7 @@ func (h *harness) dumpDiagnostics(t *testing.T) {
 	defer cancel()
 
 	for _, r := range h.remotes() {
-		out, err := docker(ctx, "exec", r.name, "ip", "netns", "exec", "site", "wg", "show", "wg0")
+		out, err := siteExec(ctx, r.name, "wg", "show", "wg0")
 		logSection(t, fmt.Sprintf("remote %s (%s): wg show wg0 (netns site)", r.name, r.address), string(out), err)
 	}
 	h.logOldPod(t)
