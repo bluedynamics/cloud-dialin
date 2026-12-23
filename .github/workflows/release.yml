@@ -7,14 +7,32 @@ on:
 permissions: {}
 
 jobs:
+  # A tag that is not a version would push the images and fail only at helm
+  # package. Nothing starts before the tag passes.
+  tag:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: hack/check-release-tag.sh "${TAG}"
+
   # The called workflows see the caller's event (push of a tag), so they tell
   # this call by its inputs; they only need read access.
   ci:
+    needs: tag
     permissions:
       contents: read
     uses: ./.github/workflows/ci.yml
 
   e2e:
+    needs: tag
     permissions:
       contents: read
     uses: ./.github/workflows/e2e.yml
