@@ -19,12 +19,14 @@ limitations under the License.
 package restart
 
 import (
+	"context"
 	"net/netip"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"k8s.io/apimachinery/pkg/util/wait"
 )
 
 // moveWindow is how long traceMove samples a moved remote (C79).
@@ -191,4 +193,71 @@ func addChange(list *[]string, v string) bool {
 	}
 	*list = append(*list, v)
 	return true
+}
+
+// TestPacketLossLetsGoAndRecovers drops the UDP datagrams between remote A
+// and worker-1's NodePort, both ways, until worker-1's pod has let go of
+// remote A, and heals then (C80). The loss outlasts the peer idle timeout on
+// purpose: a loss of exactly that long races the timer. Acme's calls must
+// settle on remote B within 20 s of the start, in the two steps of C73, the
+// pod must let go within 60 s, and acme must answer through remote A within
+// 240 s of the heal. The test prints the timings in a measure: line and
+// asserts that exactly one pod holds remote A in the end (C78).
+func TestPacketLossLetsGoAndRecovers(t *testing.T) {
+	h := setup(t)
+	defer h.dumpIfFailed(t)
+	ctx := t.Context()
+	h.waitSiteSlices(t)
+	calls := h.startCallsTo(t, siteURL)
+	const releasedMetric = "dialin_peer_released_total"
+	releasedBefore := h.peerCounter(t, releasedMetric, siteName, h.remoteA.address)
+	start := time.Now()
+	heal := h.dropBetween(t, h.remoteA, h.worker1)
+	// On a failure the drop heals before the diagnostics of dumpIfFailed.
+	defer heal()
+
+	// Worker-1's pod withdraws from acme once its prober finds remote A
+	// silent (K29); then the caller's node needs up to 5 s to drop the pod
+	// from the Service's backends (C73).
+	notReady, name, err := h.waitSlice(ctx, h.worker1, 250*time.Millisecond, time.Until(start.Add(15*time.Second)),
+		"not ready", sliceNotReady)
+	if err != nil {
+		t.Fatalf("packet loss: %v", err)
+	}
+	t.Logf("packet loss: slice %s not ready %.1fs after the start", name, notReady.Sub(start).Seconds())
+	const settleCalls, settleLimit = 3, 5 * time.Second
+	settled, misses, err := h.callsSettle(ctx, siteURL, h.remoteB.body, settleCalls, notReady.Add(settleLimit))
+	if err != nil {
+		h.logCallerBackends(ctx, t)
+		t.Fatalf("packet loss: acme does not answer through remote B within %s of the slice turning not ready: %v",
+			settleLimit, err)
+	}
+	t.Logf("packet loss: the calls settled %.1fs after the start, %.1fs after the slice turned not ready: "+
+		"%d calls in a row reached remote B after %d that did not",
+		settled.Sub(start).Seconds(), settled.Sub(notReady).Seconds(), settleCalls, len(misses))
+	if len(misses) > 0 {
+		t.Logf("packet loss: the calls that did not reach remote B: %s", strings.Join(misses, "; "))
+	}
+
+	var released float64
+	err = wait.PollUntilContextTimeout(ctx, time.Second, time.Until(start.Add(60*time.Second)), true,
+		func(context.Context) (bool, error) {
+			released = h.peerCounter(t, releasedMetric, siteName, h.remoteA.address)
+			return released > releasedBefore, nil
+		})
+	if err != nil {
+		t.Fatalf("packet loss: no pod let go of remote A within 60 s of the start: %s %v, %v before: %v",
+			releasedMetric, released, releasedBefore, err)
+	}
+	letGo := time.Now()
+	t.Logf("packet loss: a pod let go of remote A %.1fs after the start", letGo.Sub(start).Seconds())
+	heal()
+	back := h.waitAnswer(t, siteURL, h.remoteA.body, 240*time.Second)
+	t.Logf("packet loss: acme answered through remote A %.1fs after the heal", back.Sub(letGo).Seconds())
+	_, failed, _ := calls()
+	holders := h.podsHolding(t, h.remoteA.pub)
+	t.Logf("measure: loss=%s settle_after=%s recovery_after_heal=%s holders=%s failed_calls=%d",
+		letGo.Sub(start).Round(time.Second), settled.Sub(start).Round(time.Second),
+		back.Sub(letGo).Round(time.Second), strings.Join(holders, ","), failed)
+	require.Len(t, holders, 1, "exactly one pod holds remote A")
 }

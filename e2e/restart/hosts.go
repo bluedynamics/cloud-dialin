@@ -25,7 +25,9 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"text/template"
 	"time"
@@ -209,4 +211,57 @@ func killContainer(t *testing.T, name string) {
 	if out, err := docker(t.Context(), "kill", name); err != nil {
 		t.Fatalf("docker kill %s: %v: %s", name, err, out)
 	}
+}
+
+// dropBetween drops the UDP datagrams between the remote r and the NodePort
+// of node, both ways, until heal is called: two rules at the top of the
+// FORWARD chain of r's container, which routes between its netns site and
+// eth0 (C80). heal logs the rules' packet counters and deletes the rules;
+// called again, it does nothing. A cleanup calls it.
+func (h *harness) dropBetween(t *testing.T, r *remote, node string) (heal func()) {
+	t.Helper()
+	ip := h.nodeIP(t, node).String()
+	port := strconv.Itoa(nodePort)
+	rules := [][]string{
+		{"-p", "udp", "-d", ip, "--dport", port, "-j", "DROP"},
+		{"-p", "udp", "-s", ip, "--sport", port, "-j", "DROP"},
+	}
+	var once sync.Once
+	inserted := make([][]string, 0, len(rules))
+	heal = func() {
+		once.Do(func() {
+			if len(inserted) == 0 {
+				return
+			}
+			// heal also runs as a cleanup, when t.Context() has ended.
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			out, err := iptables(ctx, r.name, "-L", "FORWARD", "-v", "-n", "-x")
+			// Two header lines, then the rules, the inserted ones first.
+			lines := strings.SplitAfterN(string(out), "\n", 5)
+			logSection(t, fmt.Sprintf("drop: %s: the top of the FORWARD chain before the heal", r.name),
+				strings.Join(lines[:min(len(lines), 4)], ""), err)
+			for _, rule := range inserted {
+				out, err := iptables(ctx, r.name, append([]string{"-D", "FORWARD"}, rule...)...)
+				if err != nil {
+					t.Errorf("heal: delete the rule %q in %s: %v: %s", strings.Join(rule, " "), r.name, err, out)
+				}
+			}
+		})
+	}
+	t.Cleanup(heal)
+	for _, rule := range rules {
+		out, err := iptables(t.Context(), r.name, append([]string{"-I", "FORWARD", "1"}, rule...)...)
+		if err != nil {
+			t.Fatalf("drop: insert the rule %q in %s: %v: %s", strings.Join(rule, " "), r.name, err, out)
+		}
+		inserted = append(inserted, rule)
+	}
+	return heal
+}
+
+// iptables runs iptables with args in the container's own network namespace,
+// not in its netns site.
+func iptables(ctx context.Context, container string, args ...string) ([]byte, error) {
+	return docker(ctx, append([]string{"exec", container, "iptables"}, args...)...)
 }
