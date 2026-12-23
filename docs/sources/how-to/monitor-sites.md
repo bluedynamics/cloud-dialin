@@ -222,6 +222,13 @@ The Gateway servers table has one row for each server with its state, the peers 
 The site dashboard shows one site.
 Select the namespace, the gateway, and the site at the top.
 The panels show the ready state, the zones, the peers connected, and the availability.
+The panels ready and peers connected show 0 in red and 1 or more in green.
+
+```{versionchanged} 0.1.1
+The panels ready and peers connected show 0 in red.
+The panel peers connected counts a peer that two servers hold once.
+```
+
 Each row of the Peers table shows one peer by its tunnel address and the server that holds it.
 A peer that no server holds keeps its row, with an empty server and 0 in the columns held here and pods holding.
 A peer that two servers hold at once has a row for each server.

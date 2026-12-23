@@ -43,8 +43,6 @@ These findings are not documentation; each is a change to the chart, the workflo
   After `helm upgrade --install` and the rollout, the first `DialinGateway` apply failed, although the readiness check includes the webhook's started check (`cmd/controller/main.go`).
   An EndpointSlice propagation lag is the likely cause.
   The tutorial retries; the install guide gives no hint.
-- **The dashboards' stat panels "Ready" and "Peers connected" show 0 in green**, because they have no thresholds.
-  That misleads for an offline site.
 - **The metrics of the controller exist only on the leader.**
   A scrape of the `ServiceMonitor` sees one pod's series; the page says so, and an alert on `absent()` (finding 61) must take it into account.
 - **Four links of the API reference land at the top of the Kubernetes API reference.**
