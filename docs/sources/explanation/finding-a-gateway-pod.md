@@ -263,14 +263,23 @@ The name changes with every start.
 Two starts of one pod share a slice name only when their six random digits match.
 The chance of that is 1 in 16,777,216.
 
-One case escapes both deletes.
+Two cases escape both deletes.
 A pod can die before its Lease names its identity.
-No delete for a dead holder then selects its slices.
+A container that restarts in place can also take its node's Lease over and die before it deletes the slices of the start before it.
+In both cases, the slices carry an identity that no delete for a dead holder selects.
 When no new pod starts on that node, no start deletes them by their node label either.
-Every 60 seconds the controller deletes the gateway's slices whose node label names no node of the gateway.
-A node with a live member counts as a node of the gateway.
-A node that matches the gateway's `nodeSelector` counts too, even when it has failed.
-The slices on such a node stay until a pod starts there again or the node leaves the gateway.
+Every 60 seconds the controller deletes the gateway's slices of nodes that left the gateway or failed.
+A node leaves the gateway when its Node object goes or no longer matches the gateway's `nodeSelector`.
+A node fails when its `Ready` condition is `False` or `Unknown`.
+A node with a live member always keeps its slices.
+Its pod still renews its Lease and serves calls.
+The address state of a failed node stays.
+The pod that starts there when the node is back takes the tunnels over.
+
+```{versionchanged} 0.1.1
+The controller also deletes the slices of a failed node without a live member.
+Before, these slices stayed until a pod started on the node again or the node left the gateway.
+```
 
 (finding-a-gateway-pod-cilium)=
 ## Why the order matters on Cilium
