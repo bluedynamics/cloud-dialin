@@ -283,24 +283,30 @@ func (h *harness) logCiliumConntrack(ctx context.Context, t *testing.T) {
 	logSection(t, title, filterLines(out, h.remoteA.ip), err)
 }
 
-// logCallerBackends logs where the caller pod's node sends calls to the
-// site's Service: the Cilium agent's entries of the Service's ClusterIP, or
-// kube-proxy's iptables rules of the Service.
+// logCallerBackends is logSiteBackends for the site.
 func (h *harness) logCallerBackends(ctx context.Context, t *testing.T) {
 	t.Helper()
-	svc, err := h.cs.CoreV1().Services(namespace).Get(ctx, siteName, metav1.GetOptions{})
+	h.logSiteBackends(ctx, t, siteName)
+}
+
+// logSiteBackends logs where the caller pod's node sends calls to site's
+// Service: the Cilium agent's entries of the Service's ClusterIP, or
+// kube-proxy's iptables rules of the Service.
+func (h *harness) logSiteBackends(ctx context.Context, t *testing.T, site string) {
+	t.Helper()
+	svc, err := h.cs.CoreV1().Services(namespace).Get(ctx, site, metav1.GetOptions{})
 	if err != nil {
-		logSection(t, "the backends of Service "+siteName+" on "+h.worker2, "", err)
+		logSection(t, "the backends of Service "+site+" on "+h.worker2, "", err)
 		return
 	}
 	clusterIP := svc.Spec.ClusterIP
 	if !h.cilium {
 		out, err := docker(ctx, "exec", h.worker2, "iptables-save", "-t", "nat")
-		logSection(t, h.worker2+": iptables-save -t nat, Service "+namespace+"/"+siteName,
-			filterLines(out, namespace+"/"+siteName+":"), err)
+		logSection(t, h.worker2+": iptables-save -t nat, Service "+namespace+"/"+site,
+			filterLines(out, namespace+"/"+site+":"), err)
 		return
 	}
-	title := "cilium-dbg service list on " + h.worker2 + ", Service " + siteName + " " + clusterIP
+	title := "cilium-dbg service list on " + h.worker2 + ", Service " + site + " " + clusterIP
 	agents, err := h.cs.CoreV1().Pods("kube-system").List(ctx, metav1.ListOptions{
 		LabelSelector: "k8s-app=cilium",
 		FieldSelector: "spec.nodeName=" + h.worker2,
