@@ -233,7 +233,8 @@ The controller checks again every 10 seconds.
 Each recovery below restores the gateway's key from a backup.
 Every remote's configuration then stays valid.
 Without a backup, delete the gateway and create it again.
-The new gateway generates a new key, and every remote needs its public key.
+The new gateway generates a new key.
+Every remote then needs its public key.
 
 (back-up-the-gateway-key-recover-missing)=
 ### `GeneratedKeyMissing`
