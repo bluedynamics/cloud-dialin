@@ -82,7 +82,7 @@ monitoring:
     enabled: false
     interval: 30s
     labels: {}
-  # The availability recording rules and four example alerts. Which alerts a
+  # The availability recording rules and five example alerts. Which alerts a
   # deployment wants is its own decision: each has an enabled flag.
   prometheusRule:
     enabled: false
@@ -94,6 +94,10 @@ monitoring:
       siteNotZoneRedundant: {enabled: true, for: 15m, severity: warning}
       gatewayServerGone: {enabled: true, for: 5m, severity: warning}
       duplicateIdentity: {enabled: true, for: 5m, severity: warning}
+      # Needs serviceMonitor.enabled and metrics.enabled, or it is left out.
+      # Without a leader no site gets a status or exports a series, so the
+      # alerts above cannot fire.
+      controllerDown: {enabled: true, for: 5m, severity: critical}
   # Two dashboards as ConfigMaps for the Grafana sidecar. Helm merges labels with
   # the default, so a sidecar that selects another label needs
   # grafana_dashboard: null to drop it.
