@@ -250,6 +250,7 @@ func TestGatewayValidatorRefusesImmutableChanges(t *testing.T) {
 			assert.True(t, apierrors.IsInvalid(err), "%v", err)
 			assert.Contains(t, err.Error(), tc.field)
 			assert.Contains(t, err.Error(), "immutable")
+			assert.Contains(t, err.Error(), "To keep a generated key, restore its Secret from a backup before the create.")
 		})
 	}
 

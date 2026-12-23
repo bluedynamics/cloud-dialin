@@ -31,8 +31,8 @@ import (
 // nodeSelector matches, behind one UDP Service that remote sites dial.
 // tunnelAddress and service.type are immutable. An unset service.type
 // counts as its default, NodePort.
-// +kubebuilder:validation:XValidation:rule="self.tunnelAddress == oldSelf.tunnelAddress",message="tunnelAddress is immutable; delete the gateway and create it again to change it",fieldPath=".tunnelAddress"
-// +kubebuilder:validation:XValidation:rule="(has(self.service) && has(self.service.type) ? self.service.type : 'NodePort') == (has(oldSelf.service) && has(oldSelf.service.type) ? oldSelf.service.type : 'NodePort')",message="service.type is immutable; delete the gateway and create it again to change it",fieldPath=".service.type"
+// +kubebuilder:validation:XValidation:rule="self.tunnelAddress == oldSelf.tunnelAddress",message="tunnelAddress is immutable; to change it, delete the gateway and create it again. To keep a generated key, restore its Secret from a backup before the create.",fieldPath=".tunnelAddress"
+// +kubebuilder:validation:XValidation:rule="(has(self.service) && has(self.service.type) ? self.service.type : 'NodePort') == (has(oldSelf.service) && has(oldSelf.service.type) ? oldSelf.service.type : 'NodePort')",message="service.type is immutable; to change it, delete the gateway and create it again. To keep a generated key, restore its Secret from a backup before the create.",fieldPath=".service.type"
 type DialinGatewaySpec struct {
 	// nodeSelector selects the gateway servers; each matching node runs one
 	// gateway pod.
@@ -55,7 +55,9 @@ type DialinGatewaySpec struct {
 	// tunnelAddress is the gateway's tunnel address and, by its prefix, the
 	// tunnel subnet: an IPv4 CIDR with a prefix length of at most 30, for
 	// example 10.33.0.1/24. It is immutable. To change it, delete the
-	// gateway and create it again.
+	// gateway and create it again. A generated key is then new, unless its
+	// Secret is restored from a backup before the create; a key from
+	// privateKeySecretRef stays.
 	// +required
 	// +kubebuilder:validation:MaxLength=18
 	// +kubebuilder:validation:XValidation:rule="isCIDR(self) && cidr(self).ip().family() == 4 && cidr(self).prefixLength() <= 30",message="must be an IPv4 CIDR with a prefix length of at most 30, for example 10.33.0.1/24"
@@ -125,7 +127,9 @@ type GatewayService struct {
 	// flag at start.
 
 	// type of the Service, NodePort or LoadBalancer. It is immutable. To
-	// change the type, delete the gateway and create it again.
+	// change the type, delete the gateway and create it again. A generated
+	// key is then new, unless its Secret is restored from a backup before
+	// the create; a key from privateKeySecretRef stays.
 	// +optional
 	// +kubebuilder:validation:Enum=NodePort;LoadBalancer
 	// +kubebuilder:default=NodePort

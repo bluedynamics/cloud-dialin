@@ -124,7 +124,10 @@ func Gateway(gw *v1alpha1.DialinGateway) field.ErrorList {
 func GatewayUpdate(old, gw *v1alpha1.DialinGateway) field.ErrorList {
 	var errs field.ErrorList
 	path := field.NewPath("spec")
-	const recreate = "is immutable; delete the gateway and create it again to change it"
+	// The same words as the CRD's messages: a generated key is lost unless
+	// its Secret is restored before the create.
+	const recreate = "is immutable; to change it, delete the gateway and create it again. " +
+		"To keep a generated key, restore its Secret from a backup before the create."
 	if gw.Spec.TunnelAddress != old.Spec.TunnelAddress {
 		errs = append(errs, field.Forbidden(path.Child("tunnelAddress"), "tunnelAddress "+recreate))
 	}
