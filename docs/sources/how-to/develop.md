@@ -98,6 +98,12 @@ It prints its results in lines that start with `measure:`.
 `make test-e2e` does not include this measurement.
 Run it on demand.
 
+`make test-controller-memory` measures the memory of the controller with 500 sites of 3 peers and 3 ports each.
+It prints its results in a line that starts with `measure:`.
+It fails when the peak is above half of the controller's memory limit.
+`make test-e2e` does not include this measurement.
+Run it on demand.
+
 (develop-deploy)=
 ## Deploy to a cluster
 

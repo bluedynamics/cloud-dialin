@@ -155,6 +155,8 @@ E2E_SLICE_TESTS = TestContainerRestart|TestTwoSlices
 E2E_ZONE_TESTS = TestZone|TestRollout|TestTwoInterfaces|TestCrosswise
 # The stickiness measurements; test-e2e leaves them out.
 E2E_STICKINESS_TESTS = TestMove|TestPacketLoss
+# The controller's memory at the capacity target; test-e2e leaves it out.
+E2E_MEMORY_TESTS = TestControllerMemory
 
 # e2e-go-test loads the controller, the gateway and the remote image, which
 # the caller pod runs, into the cluster, deploys the controller (e2e-deploy),
@@ -189,6 +191,10 @@ test-zones: kind lint-e2e docker-build docker-build-gateway e2e-remote-image ## 
 .PHONY: test-stickiness
 test-stickiness: kind lint-e2e docker-build docker-build-gateway e2e-remote-image ## Measure how a tunnel settles after its remote moves to another gateway server (on demand, not part of test-e2e) in the CNI=kindnet|cilium cluster.
 	$(call e2e-go-test,$(E2E_STICKINESS_TESTS),30m)
+
+.PHONY: test-controller-memory
+test-controller-memory: kind lint-e2e docker-build docker-build-gateway e2e-remote-image ## Measure the controller's memory with 500 sites (on demand, not part of test-e2e) in the CNI=kindnet|cilium cluster.
+	$(call e2e-go-test,$(E2E_MEMORY_TESTS),30m)
 
 .PHONY: test-e2e
 test-e2e: kind lint-e2e docker-build docker-build-gateway e2e-remote-image ## Run the restart-recovery, the data-plane, the controller, the slice and the zone tests in the CNI=kindnet|cilium cluster.
