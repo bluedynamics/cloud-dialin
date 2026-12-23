@@ -63,7 +63,7 @@ _Appears in:_
 | `nodeSelector` _object (keys:string, values:string)_ | nodeSelector selects the gateway servers; each matching node runs one<br />gateway pod. |  | MinProperties: 1 <br />Required: \{\} <br /> |
 | `tolerations` _[Toleration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#toleration-v1-core) array_ | tolerations of the gateway pods. |  | Optional: \{\} <br /> |
 | `zoneLabel` _string_ | zoneLabel is the node label that names a node's failure domain. | topology.kubernetes.io/zone | Optional: \{\} <br /> |
-| `tunnelAddress` _string_ | tunnelAddress is the gateway's tunnel address and, by its prefix, the<br />tunnel subnet: an IPv4 CIDR with a prefix length of at most 30, for<br />example 10.33.0.1/24. It is immutable. To change it, delete the<br />gateway and create it again. |  | MaxLength: 18 <br />Required: \{\} <br /> |
+| `tunnelAddress` _string_ | tunnelAddress is the gateway's tunnel address and, by its prefix, the<br />tunnel subnet: an IPv4 CIDR with a prefix length of at most 30, for<br />example 10.33.0.1/24. It is immutable. To change it, delete the<br />gateway and create it again. A generated key is then new, unless its<br />Secret is restored from a backup before the create; a key from<br />privateKeySecretRef stays. |  | MaxLength: 18 <br />Required: \{\} <br /> |
 | `service` _[GatewayService](#gatewayservice)_ | service is the UDP Service remote sites dial. | \{  \} | Optional: \{\} <br /> |
 | `privateKeySecretRef` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#localobjectreference-v1-core)_ | privateKeySecretRef names the Secret whose key "privateKey" holds the<br />gateway's WireGuard private key, base64 like `wg genkey`. The<br />controller generates the key when it is absent. |  | Optional: \{\} <br /> |
 | `forwardPortRange` _[PortRange](#portrange)_ | forwardPortRange is the range of the gateway pods' internal listener<br />ports, one per site port. It must not contain 8080 or 9090, the pods'<br />own ports. | \{  \} | Optional: \{\} <br /> |
@@ -270,7 +270,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `type` _[ServiceType](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#servicetype-v1-core)_ | type of the Service, NodePort or LoadBalancer. It is immutable. To<br />change the type, delete the gateway and create it again. | NodePort | Enum: [NodePort LoadBalancer] <br />Optional: \{\} <br /> |
+| `type` _[ServiceType](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#servicetype-v1-core)_ | type of the Service, NodePort or LoadBalancer. It is immutable. To<br />change the type, delete the gateway and create it again. A generated<br />key is then new, unless its Secret is restored from a backup before<br />the create; a key from privateKeySecretRef stays. | NodePort | Enum: [NodePort LoadBalancer] <br />Optional: \{\} <br /> |
 | `nodePort` _integer_ | nodePort of the Service's WireGuard port. | 31820 | Maximum: 65535 <br />Minimum: 1 <br />Optional: \{\} <br /> |
 | `annotations` _object (keys:string, values:string)_ | annotations of the Service. |  | Optional: \{\} <br /> |
 

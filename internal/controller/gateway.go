@@ -555,6 +555,22 @@ func (r *GatewayReconciler) remembersGeneratedKey(ctx context.Context, gw *v1alp
 	return used == "" || used == render.KeySecretName(gw.Name), nil
 }
 
+// afterForeignSecret tells what follows once the garbage collector deletes a
+// generated Secret that another object controls. A gateway that remembers its
+// key reports the Secret missing. A gateway without one, such as a gateway
+// created again while its old Secret still existed, generates a new key at
+// once, which breaks every remote; its old key survives only if the Secret is
+// restored before the gateway is created.
+func afterForeignSecret(gw *v1alpha1.DialinGateway, remembered bool) string {
+	if remembered {
+		return fmt.Sprintf("If that owner was deleted, the garbage collector deletes the Secret. "+
+			"Then restore the Secret with the gateway's key, public key %s, from a backup.", gw.Status.PublicKey)
+	}
+	return "If that owner was deleted, the garbage collector deletes the Secret, and this gateway then generates " +
+		"a new key, which changes every remote config. To keep the key of the Secret, delete this gateway, " +
+		"wait until the Secret is gone, restore it from a backup, and create the gateway again."
+}
+
 // guardGeneratedKey decides whether the generated Secret s, which holds key,
 // is the gateway's key (C47): it is not when another object controls it or
 // when its public key differs from status.publicKey. A Secret without a
@@ -566,9 +582,8 @@ func (r *GatewayReconciler) guardGeneratedKey(ctx context.Context, gw *v1alpha1.
 	owner := metav1.GetControllerOf(s)
 	if owner != nil && owner.UID != gw.UID {
 		setCondition(gw, v1alpha1.ConditionKeyReady, metav1.ConditionFalse, v1alpha1.ReasonSecretNotOwned,
-			fmt.Sprintf("Secret %s is controlled by %s %s, UID %s, not by this gateway, which does not use it. "+
-				"If that owner was deleted, the garbage collector deletes the Secret and the gateway then continues.",
-				name, owner.Kind, owner.Name, owner.UID))
+			fmt.Sprintf("Secret %s is controlled by %s %s, UID %s, not by this gateway, which does not use it. %s",
+				name, owner.Kind, owner.Name, owner.UID, afterForeignSecret(gw, remembered)))
 		return name, none, false, nil
 	}
 	public := key.PublicKey().String()

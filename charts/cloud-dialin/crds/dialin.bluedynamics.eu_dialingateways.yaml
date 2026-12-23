@@ -419,7 +419,9 @@ spec:
                     default: NodePort
                     description: |-
                       type of the Service, NodePort or LoadBalancer. It is immutable. To
-                      change the type, delete the gateway and create it again.
+                      change the type, delete the gateway and create it again. A generated
+                      key is then new, unless its Secret is restored from a backup before
+                      the create; a key from privateKeySecretRef stays.
                     enum:
                     - NodePort
                     - LoadBalancer
@@ -470,7 +472,9 @@ spec:
                   tunnelAddress is the gateway's tunnel address and, by its prefix, the
                   tunnel subnet: an IPv4 CIDR with a prefix length of at most 30, for
                   example 10.33.0.1/24. It is immutable. To change it, delete the
-                  gateway and create it again.
+                  gateway and create it again. A generated key is then new, unless its
+                  Secret is restored from a backup before the create; a key from
+                  privateKeySecretRef stays.
                 maxLength: 18
                 type: string
                 x-kubernetes-validations:
@@ -489,12 +493,14 @@ spec:
             type: object
             x-kubernetes-validations:
             - fieldPath: .tunnelAddress
-              message: tunnelAddress is immutable; delete the gateway and create it
-                again to change it
+              message: tunnelAddress is immutable; to change it, delete the gateway
+                and create it again. To keep a generated key, restore its Secret from
+                a backup before the create.
               rule: self.tunnelAddress == oldSelf.tunnelAddress
             - fieldPath: .service.type
-              message: service.type is immutable; delete the gateway and create it
-                again to change it
+              message: service.type is immutable; to change it, delete the gateway
+                and create it again. To keep a generated key, restore its Secret from
+                a backup before the create.
               rule: '(has(self.service) && has(self.service.type) ? self.service.type
                 : ''NodePort'') == (has(oldSelf.service) && has(oldSelf.service.type)
                 ? oldSelf.service.type : ''NodePort'')'

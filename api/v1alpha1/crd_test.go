@@ -519,6 +519,10 @@ func TestSchemaAcceptsBoundaries(t *testing.T) {
 	}
 }
 
+// keepKey is the part of the immutability messages that tells how a
+// generated key survives deleting the gateway and creating it again.
+const keepKey = "To keep a generated key, restore its Secret from a backup before the create."
+
 // TestImmutableGatewayFields updates a stored gateway: tunnelAddress and
 // service.type must stay as created, also when service.type is added or
 // removed, while the rest of the spec may change.
@@ -572,6 +576,7 @@ func TestImmutableGatewayFields(t *testing.T) {
 			assert.True(t, apierrors.IsInvalid(err), "not an Invalid error: %v", err)
 			assert.ErrorContains(t, err, tc.field)
 			assert.ErrorContains(t, err, tc.msg)
+			assert.ErrorContains(t, err, keepKey, "the message says how to keep a generated key")
 		})
 	}
 }

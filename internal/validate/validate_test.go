@@ -235,7 +235,13 @@ func TestGatewayUpdate(t *testing.T) {
 			tt.old(old)
 			g := old.DeepCopy()
 			tt.mutate(g)
-			requireErrors(t, tt.want, validate.GatewayUpdate(old, g))
+			errs := validate.GatewayUpdate(old, g)
+			requireErrors(t, tt.want, errs)
+			for _, e := range errs {
+				assert.Contains(t, e.Detail, "delete the gateway and create it again", "how to change it")
+				assert.Contains(t, e.Detail, "To keep a generated key, restore its Secret from a backup before the create.",
+					"how a generated key survives")
+			}
 		})
 	}
 }

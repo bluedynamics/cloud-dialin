@@ -702,6 +702,31 @@ func TestMissingGeneratedKeyIsNotReplaced(t *testing.T) { // Review Focus 3
 	assert.Equal(t, ds.Generation, after.Generation)
 }
 
+// A gateway that has a key and finds its Secret controlled by another object
+// waits for the Secret to go and then reports it missing: the message says to
+// restore it, and names the key's public key.
+func TestForeignKeySecretOfAGatewayWithAKey(t *testing.T) {
+	ns, _, _, key := readyWithGeneratedKey(t)
+	p := key.PublicKey().String()
+	require.NoError(t, env.Client.Delete(t.Context(), &corev1.Secret{Namespace: ns, Name: "main-key"}))
+	other := true
+	create(t, &corev1.Secret{Namespace: ns, Name: "main-key", Data: keyData(key),
+		OwnerReferences: []metav1.OwnerReference{{
+			APIVersion: v1alpha1.GroupVersion.String(), Kind: "DialinGateway", Name: "main",
+			UID: "00000000-0000-0000-0000-00000000dead", Controller: &other,
+		}}})
+	poke(t, ns, "1")
+
+	eventuallyWithin(t, 5*time.Second, func(c *assert.CollectT) {
+		cond := condition(c, gatewayOf(c, ns), v1alpha1.ConditionKeyReady, metav1.ConditionFalse, v1alpha1.ReasonSecretNotOwned)
+		if cond != nil {
+			assert.Contains(c, cond.Message, "garbage collector deletes the Secret")
+			assert.Contains(c, cond.Message, "restore the Secret with the gateway's key, public key "+p+", from a backup")
+			assert.NotContains(c, cond.Message, "generates a new key")
+		}
+	})
+}
+
 func TestForeignKeySecretIsNotUsed(t *testing.T) {
 	ns := setup(t)
 	other := true
@@ -719,6 +744,10 @@ func TestForeignKeySecretIsNotUsed(t *testing.T) {
 			assert.Contains(c, cond.Message, "DialinGateway main")
 			assert.Contains(c, cond.Message, "00000000-0000-0000-0000-00000000dead")
 			assert.Contains(c, cond.Message, "garbage collector")
+			// A gateway without status.publicKey generates a new key once the
+			// Secret is gone: the message must say so and how to keep the old key.
+			assert.Contains(c, cond.Message, "this gateway then generates a new key")
+			assert.Contains(c, cond.Message, "delete this gateway, wait until the Secret is gone, restore it from a backup, and create the gateway again")
 		}
 	})
 	absent(t, ns, "main-gateway", &appsv1.DaemonSet{})
