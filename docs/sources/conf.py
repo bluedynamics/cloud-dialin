@@ -33,9 +33,8 @@ html_theme_options = {
     ],
 }
 
-# crd-ref-docs builds the anchors of the Kubernetes API reference from the type's name.
-# The reference page has no anchor for Duration, NetworkPolicyPeer, Protocol or ServiceType.
-# The generator cannot be told otherwise: its Kubernetes link comes before its known types.
+# The Kubernetes API reference is one page of 8 MB, fetched again for each anchor.
+# docs/reference_test.go checks the anchors that api.md links against a list taken from the page.
 linkcheck_anchors_ignore_for_url = [
     r"https://kubernetes\.io/docs/reference/generated/kubernetes-api/.*",
 ]

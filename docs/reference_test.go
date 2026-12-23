@@ -159,3 +159,49 @@ func TestChartValuesReferenceListsEverySchemaKey(t *testing.T) {
 	assert.Empty(t, missing, "schema keys the page lacks")
 	assert.Empty(t, extra, "keys the page lists that the schema lacks")
 }
+
+// kubernetesAnchors are the anchors of the Kubernetes API reference that
+// api.md may link, each checked on the page of kubernetesVersion.
+// crd-ref-docs builds an anchor from the type's name, and the page may not
+// have it: check a new anchor on the page before you add it here.
+var kubernetesAnchors = []string{
+	"condition-v1-meta",
+	"localobjectreference-v1-core",
+	"networkpolicypeer-v1-networking-k8s-io",
+	"objectmeta-v1-meta",
+	"resourcerequirements-v1-core",
+	"time-v1-meta",
+	"toleration-v1-core",
+}
+
+const kubernetesVersion = "v1.37"
+
+var kubernetesLink = regexp.MustCompile(
+	`https://kubernetes\.io/docs/reference/generated/kubernetes-api/(v[0-9.]+)/#([a-z0-9-]+)`)
+
+// TestAPIReferenceLinksExistingKubernetesAnchors keeps api.md off anchors
+// that the Kubernetes API reference does not have. The link check skips
+// those anchors, because the page is 8 MB for each one.
+func TestAPIReferenceLinksExistingKubernetesAnchors(t *testing.T) {
+	page := readPage(t, "api.md")
+	links := kubernetesLink.FindAllStringSubmatch(page, -1)
+	require.NotEmpty(t, links)
+	for _, m := range links {
+		assert.Equal(t, kubernetesVersion, m[1],
+			"the anchors were checked on %s: check them on the new version and update kubernetesAnchors", kubernetesVersion)
+		assert.Contains(t, kubernetesAnchors, m[2], "api.md links an anchor that was not checked on the page")
+	}
+}
+
+// TestAPIReferenceLinksStringTypesToGoDoc: the Kubernetes API reference has
+// no anchor for these string types, so api.md links their Go documentation.
+func TestAPIReferenceLinksStringTypesToGoDoc(t *testing.T) {
+	page := readPage(t, "api.md")
+	for _, link := range []string{
+		"[Duration](https://pkg.go.dev/k8s.io/apimachinery/pkg/apis/meta/v1#Duration)",
+		"[Protocol](https://pkg.go.dev/k8s.io/api/core/v1#Protocol)",
+		"[ServiceType](https://pkg.go.dev/k8s.io/api/core/v1#ServiceType)",
+	} {
+		assert.Contains(t, page, link)
+	}
+}
