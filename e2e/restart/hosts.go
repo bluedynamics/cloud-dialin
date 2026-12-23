@@ -22,9 +22,11 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"maps"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -92,10 +94,17 @@ func (ho *host) sitePeers() []v1alpha1.SitePeer {
 	return peers
 }
 
+// hostsAnswerLimit is how long the interfaces of a site's hosts may take,
+// from the hosts' start, until each has answered a call through the site's
+// Service.
+const hostsAnswerLimit = 60 * time.Second
+
 // addHostSite creates the site with the peers of hosts and the harness's
 // ports, waits until the controller has accepted it, starts the hosts, and
 // waits up to 60 s until the site's status shows every peer connected on its
-// interface's node.
+// interface's node. Then it waits until every interface has answered a call
+// through the site's Service (waitInterfacesAnswer), so that a test starts
+// its calls and its faults from interfaces that all carry calls.
 func (h *harness) addHostSite(t *testing.T, site string, hosts ...*host) {
 	t.Helper()
 	var (
@@ -115,6 +124,7 @@ func (h *harness) addHostSite(t *testing.T, site string, hosts ...*host) {
 	}
 	started := time.Now()
 	if _, err := h.waitStatus(t.Context(), started, 60*time.Second, checks...); err != nil {
+		h.logSite(t.Context(), t, site)
 		for _, ho := range hosts {
 			logHost(t.Context(), t, ho)
 		}
@@ -123,6 +133,84 @@ func (h *harness) addHostSite(t *testing.T, site string, hosts ...*host) {
 	}
 	t.Logf("setup: site %s, gateway ports %v, every peer connected on its node %.1fs after the hosts started",
 		site, ports, time.Since(started).Seconds())
+	h.waitInterfacesAnswer(t, site, started, hosts)
+}
+
+// waitInterfacesAnswer calls site's first port from the caller pod every
+// 100 ms until the server of every interface of hosts has answered once, at
+// most hostsAnswerLimit after started, and logs when each answered first.
+// The status is not the data path: a peer shows as connected before its
+// server's endpoint is among the backends of the caller's node, so only an
+// answer shows that an interface carries calls. After this wait a slice of
+// the site that a later wait never sees was deleted, not missing from the
+// start. On a timeout it logs the bodies still missing, the site's slices,
+// status and backends, and the hosts, and fails the test.
+func (h *harness) waitInterfacesAnswer(t *testing.T, site string, started time.Time, hosts []*host) {
+	t.Helper()
+	url := "http://" + site + "/"
+	var bodies []string
+	for _, ho := range hosts {
+		for _, i := range ho.ifaces {
+			bodies = append(bodies, ho.ifaceBody(i))
+		}
+	}
+	ctx, cancel := context.WithDeadline(t.Context(), started.Add(hostsAnswerLimit))
+	defer cancel()
+	first := map[string]time.Time{} // when each body answered first
+	misses := map[string]int{}      // the calls that answered no interface's body, by description
+	calls := 0
+	for len(first) < len(bodies) {
+		body, err := h.call(ctx, url)
+		if ctx.Err() != nil {
+			break
+		}
+		calls++
+		switch {
+		case err != nil || !slices.Contains(bodies, body):
+			misses[fmt.Sprintf("body %q, error %v", body, err)]++
+		case first[body].IsZero():
+			first[body] = time.Now()
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	var (
+		answered, missing []string
+		last              time.Time
+	)
+	for _, body := range bodies {
+		at, ok := first[body]
+		if !ok {
+			missing = append(missing, body)
+			continue
+		}
+		answered = append(answered, fmt.Sprintf("%q after %.1fs", body, at.Sub(started).Seconds()))
+		if at.After(last) {
+			last = at
+		}
+	}
+	missed := make([]string, 0, len(misses))
+	for _, what := range slices.Sorted(maps.Keys(misses)) {
+		missed = append(missed, fmt.Sprintf("%d times %s", misses[what], what))
+	}
+	if len(missing) > 0 {
+		// ctx has ended; the test's context is still live.
+		h.logSite(t.Context(), t, site)
+		for _, ho := range hosts {
+			logHost(t.Context(), t, ho)
+		}
+		h.dumpDiagnostics(t)
+		t.Fatalf("site %s: no call to %s answered %q within %s of the hosts' start; %d calls, answered: %s; "+
+			"the calls that answered no interface: %s", site, url, missing, hostsAnswerLimit, calls,
+			strings.Join(answered, ", "), strings.Join(missed, "; "))
+	}
+	t.Logf("setup: site %s: every interface answered a call to %s %.1fs after the hosts started: %s (%d calls)",
+		site, url, last.Sub(started).Seconds(), strings.Join(answered, ", "), calls)
+	if len(missed) > 0 {
+		t.Logf("setup: site %s: the calls that answered no interface: %s", site, strings.Join(missed, "; "))
+	}
 }
 
 // startHost starts the remote host ho on docker network kind, each of its

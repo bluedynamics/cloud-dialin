@@ -172,9 +172,8 @@ type failover struct {
 // call sent there connects to the dead server and times out (carry-over item
 // 37, R55).
 //
-// On a failed settle or call it logs the caller's backends of the site while
-// the fault still holds. It returns the error; the caller ends the fault and
-// fails.
+// On a failure it logs the site's slices, status and backends while the fault
+// still holds, and returns the error; the caller ends the fault and fails.
 func (h *harness) awaitFailover(t *testing.T, phase string, f failover) (settled time.Time, err error) {
 	t.Helper()
 	ctx := t.Context()
@@ -189,6 +188,7 @@ func (h *harness) awaitFailover(t *testing.T, phase string, f failover) (settled
 		seen, name, err := h.waitSiteSlice(ctx, f.site, node, 250*time.Millisecond,
 			time.Until(f.since.Add(failoverSliceLimit)), what, f.gone)
 		if err != nil {
+			h.logSite(ctx, t, f.site)
 			return time.Time{}, fmt.Errorf("%s: %w", phase, err)
 		}
 		// A slice already gone when its wait starts is seen as gone then, and
@@ -202,7 +202,7 @@ func (h *harness) awaitFailover(t *testing.T, phase string, f failover) (settled
 	wanted := oneOf(f.want)
 	settled, misses, err := h.callsSettleIn(ctx, f.url, f.want, f.settle, gone.Add(failoverSettleLimit))
 	if err != nil {
-		h.logSiteBackends(ctx, t, f.site)
+		h.logSite(ctx, t, f.site)
 		return time.Time{}, fmt.Errorf("%s: %s does not settle on %s within %s of its last slice being %s: %w",
 			phase, f.site, wanted, failoverSettleLimit, what, err)
 	}
@@ -219,7 +219,7 @@ func (h *harness) awaitFailover(t *testing.T, phase string, f failover) (settled
 	for i := 1; i <= f.calls; i++ {
 		body, err := h.call(ctx, f.url)
 		if err != nil || !slices.Contains(f.want, body) {
-			h.logSiteBackends(ctx, t, f.site)
+			h.logSite(ctx, t, f.site)
 			return time.Time{}, fmt.Errorf("%s: call %d of %d after the settle: body %q, error %v; want %s",
 				phase, i, f.calls, body, err, wanted)
 		}
@@ -227,7 +227,7 @@ func (h *harness) awaitFailover(t *testing.T, phase string, f failover) (settled
 	}
 	for _, body := range f.want {
 		if answered[body] == 0 {
-			h.logSiteBackends(ctx, t, f.site)
+			h.logSite(ctx, t, f.site)
 			return time.Time{}, fmt.Errorf("%s: none of %d calls after the settle answered %q; by body %v",
 				phase, f.calls, body, answered)
 		}

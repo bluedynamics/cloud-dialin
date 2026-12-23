@@ -98,7 +98,7 @@ func (h *harness) dumpDiagnostics(t *testing.T) {
 	h.logOldPod(t)
 	h.logWorker1Pods(ctx, t)
 	h.logAddressState(ctx, t)
-	h.logSiteSlices(ctx, t)
+	h.logSiteSlices(ctx, t, siteName)
 	h.logController(ctx, t)
 	if h.cilium {
 		h.logCiliumConntrack(ctx, t)
@@ -182,13 +182,22 @@ func (h *harness) logAddressState(ctx context.Context, t *testing.T) {
 	logSection(t, "address state "+name, cm.Data["state.json"], nil)
 }
 
-// logSiteSlices logs the site's EndpointSlices: per slice its node, its
-// endpoint's address and conditions, its zone and its ports.
-func (h *harness) logSiteSlices(ctx context.Context, t *testing.T) {
+// logSite logs where site's calls go and why: its EndpointSlices, its status,
+// and the caller's backends of its Service.
+func (h *harness) logSite(ctx context.Context, t *testing.T, site string) {
 	t.Helper()
-	title := "EndpointSlices of Service " + siteName
+	h.logSiteSlices(ctx, t, site)
+	h.logSiteStatus(ctx, t, site)
+	h.logSiteBackends(ctx, t, site)
+}
+
+// logSiteSlices logs site's EndpointSlices: per slice its node, its
+// endpoint's address and conditions, its zone and its ports.
+func (h *harness) logSiteSlices(ctx context.Context, t *testing.T, site string) {
+	t.Helper()
+	title := "EndpointSlices of Service " + site
 	list, err := h.cs.DiscoveryV1().EndpointSlices(namespace).List(ctx, metav1.ListOptions{
-		LabelSelector: discoveryv1.LabelServiceName + "=" + siteName,
+		LabelSelector: discoveryv1.LabelServiceName + "=" + site,
 	})
 	if err != nil {
 		logSection(t, title, "", err)
@@ -208,6 +217,15 @@ func (h *harness) logSiteSlices(ctx context.Context, t *testing.T) {
 	logSection(t, title, b.String(), nil)
 }
 
+// logSiteStatus logs the status of the DialinSite site: its peers with their
+// state and server, its ports and its conditions.
+func (h *harness) logSiteStatus(ctx context.Context, t *testing.T, site string) {
+	t.Helper()
+	s := &v1alpha1.DialinSite{}
+	err := h.api.Get(ctx, client.ObjectKey{Namespace: namespace, Name: site}, s)
+	logSection(t, "DialinSite "+site+": status", asJSON(s.Status), err)
+}
+
 // logController logs the status of the DialinGateway and of the DialinSite,
 // and per controller pod its restarts, its last termination and the end of
 // its log, also of its previous container when it restarted.
@@ -216,9 +234,7 @@ func (h *harness) logController(ctx context.Context, t *testing.T) {
 	gw := &v1alpha1.DialinGateway{}
 	err := h.api.Get(ctx, client.ObjectKey{Namespace: namespace, Name: gatewayName}, gw)
 	logSection(t, "DialinGateway "+gatewayName+": status", asJSON(gw.Status), err)
-	site := &v1alpha1.DialinSite{}
-	err = h.api.Get(ctx, client.ObjectKey{Namespace: namespace, Name: siteName}, site)
-	logSection(t, "DialinSite "+siteName+": status", asJSON(site.Status), err)
+	h.logSiteStatus(ctx, t, siteName)
 
 	pods := h.cs.CoreV1().Pods(controllerNamespace)
 	list, err := pods.List(ctx, metav1.ListOptions{LabelSelector: controllerSelector})

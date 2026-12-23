@@ -69,6 +69,7 @@ func TestTwoInterfacesSurviveAZone(t *testing.T) {
 	outage := false
 	defer func() {
 		if t.Failed() && !outage {
+			h.logSite(ctx, t, dualSiteName)
 			logHost(ctx, t, d)
 			h.dumpDiagnostics(t)
 		}
