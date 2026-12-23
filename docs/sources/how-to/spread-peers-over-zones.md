@@ -71,6 +71,9 @@ See {ref}`fixed-gateway-addresses-node-address`.
 (spread-peers-over-zones-point-each-peer)=
 ## Point each peer at a server in another zone
 
+Follow this section for two replicas of the remote system with one interface each.
+For one or two remote hosts with two interfaces each, continue with {ref}`spread-peers-over-zones-one-host`.
+
 Give each remote replica its own peer in `spec.peers` of the site.
 Then set the `Endpoint` in each remote's WireGuard configuration to a server from `status.endpoints`.
 Use a server in a zone that no other peer of the site uses.
@@ -99,7 +102,9 @@ wg-quick up wg0
 One remote host can hold both peers of the site on two WireGuard interfaces.
 The interface `wg0` dials a server in `zone-a`.
 The interface `wg1` dials a server in `zone-b`.
-Run the `wg`, `wg-quick`, and `ip` commands of this section as root on the remote host.
+Run the commands for the remote host in a root shell on that host, for example one that `sudo -i` opens.
+With `sudo` before a single command, the shell still runs its `>` redirection without root.
+Run the `kubectl` commands where you have access to the cluster, as in the rest of this guide.
 
 Create a key pair for each interface:
 
@@ -223,15 +228,18 @@ The interface answers calls again.
 ## Cross two remote hosts over the zones
 
 Two remote hosts with two interfaces each keep the site connected when one zone and one host fail together.
-This layout needs two gateway servers in each zone, four in all.
-Each of the four interfaces dials its own server.
+With two gateway servers in each zone, each of the four interfaces dials its own server.
+A failed server then interrupts one interface only.
+With one gateway server in each zone, both hosts dial the same two servers.
 List the servers as in {ref}`spread-peers-over-zones-run-servers`.
 
 Set up each host as in {ref}`spread-peers-over-zones-one-host`.
 On both hosts, the interface `wg0` dials a server in `zone-a`.
 The interface `wg1` dials a server in `zone-b`.
-The second host dials the two servers that the first host does not use.
 Give the site all four peers in `spec.peers`.
+
+The following table shows the variant with two servers in each zone.
+In it, the second host dials the two servers that the first host does not use.
 
 | Host | Interface | Tunnel address | Zone | Server |
 |---|---|---|---|---|
@@ -240,8 +248,9 @@ Give the site all four peers in `spec.peers`.
 | second host | `wg0` | `10.33.0.22` | `zone-a` | second server in `zone-a` |
 | second host | `wg1` | `10.33.0.23` | `zone-b` | second server in `zone-b` |
 
-The second host's files have other keys, other tunnel addresses, and the two other servers as `Endpoint`.
+The second host's files have other keys and other tunnel addresses.
 Change each tunnel address in `Address`, `PostUp`, and `PreDown`.
+With two servers in each zone, the files also name the two other servers as `Endpoint`.
 Each host has its own routing tables.
 The second host can use the tables 120 and 121, too.
 

@@ -81,7 +81,9 @@ func TestZonesHowToConfigMatchesTheTemplate(t *testing.T) {
 		GatewayPublicKey: "GATEWAY_PUBLIC_KEY", Endpoint: "ADDRESS_IN_ZONE_B", GatewayAddress: "10.33.0.1", Keepalive: "25"}
 
 	blocks := interfaceBlocks(string(page))
-	require.Len(t, blocks, 2, "the page shows the files of wg0 and wg1 as text blocks that start with [Interface]")
+	require.Len(t, blocks, 2,
+		"the page shows the files of wg0 and wg1 in code blocks fenced exactly by the lines ```text and ```, "+
+			"with [Interface] as their first line; another fence or an indented block is not found")
 	for i, config := range []remoteConfig{first, second} {
 		var want bytes.Buffer
 		require.NoError(t, tmpl.Execute(&want, config))
