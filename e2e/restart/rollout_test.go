@@ -96,16 +96,7 @@ func TestRolloutWaitsForADownNode(t *testing.T) {
 	calls := h.startCallsTo(t, siteURL)
 	stopLog := h.startRolloutLog(t)
 
-	// failPaused unpauses worker-4 before the diagnostics, which read the
-	// pods' logs and status.
-	failPaused := func(format string, args ...any) {
-		t.Helper()
-		if err := unpauseNode(context.Background(), h.worker4); err != nil {
-			t.Logf("%v", err)
-		}
-		h.dumpDiagnostics(t)
-		t.Fatalf(format, args...)
-	}
+	failPaused := h.failPaused(t, []string{h.worker4})
 	down := h.gatewayPodOn(t, h.worker4)
 	pausedAt := h.pauseNodes(t, h.worker4)
 	notReady, err := h.waitPodNotReady(ctx, down, 120*time.Second)

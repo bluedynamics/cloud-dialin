@@ -19,7 +19,6 @@ limitations under the License.
 package restart
 
 import (
-	"context"
 	"strings"
 	"testing"
 	"time"
@@ -52,18 +51,7 @@ func TestZoneOutageKeepsRedundantSites(t *testing.T) {
 	stop := h.startCallsTo(t, siteURL)
 
 	zoneB := []string{h.worker3, h.worker4}
-	// failPaused unpauses zone-b before the diagnostics, which read its pods'
-	// logs and status.
-	failPaused := func(format string, args ...any) {
-		t.Helper()
-		for _, node := range zoneB {
-			if err := unpauseNode(context.Background(), node); err != nil {
-				t.Logf("%v", err)
-			}
-		}
-		h.dumpDiagnostics(t)
-		t.Fatalf(format, args...)
-	}
+	failPaused := h.failPaused(t, zoneB)
 	pausedAt := h.pauseNodes(t, zoneB...)
 	outageChecks := []statusCheck{
 		peerState(siteName, h.remoteB.address, v1alpha1.PeerServerDown),
@@ -78,36 +66,15 @@ func TestZoneOutageKeepsRedundantSites(t *testing.T) {
 	// Acme answers through remote A within 20 s of the pause: 15 s for the
 	// other pods to find worker-3's member dead and delete its slice, and 5 s
 	// for the caller's node to drop worker-3's pod from the Service's backends
-	// (C73). The calls settle only after the deletion: before it, calls that
-	// happen to reach remote A three times in a row prove nothing, and a later
-	// call still reaches the paused pod.
-	gone, name, err := h.waitSlice(ctx, h.worker3, 250*time.Millisecond, time.Until(pausedAt.Add(15*time.Second)),
-		"deleted", sliceAbsent)
+	// (C73).
+	_, err := h.awaitFailover(t, "zone outage", failover{
+		site: siteName, url: siteURL, since: pausedAt,
+		nodes: []string{h.worker3}, gone: sliceAbsent,
+		want: []string{h.remoteA.body}, settle: 3, calls: 20,
+	})
 	if err != nil {
-		failPaused("zone outage: %v", err)
+		failPaused("%v", err)
 	}
-	t.Logf("zone outage: slice %s deleted %.1fs after the pause", name, gone.Sub(pausedAt).Seconds())
-	const settleCalls, settleLimit = 3, 5 * time.Second
-	settled, misses, err := h.callsSettle(ctx, siteURL, h.remoteA.body, settleCalls, gone.Add(settleLimit))
-	if err != nil {
-		h.logCallerBackends(ctx, t)
-		failPaused("zone outage: acme does not answer through remote A within %s of the slice deletion: %v",
-			settleLimit, err)
-	}
-	t.Logf("zone outage: the calls settled %.1fs after the pause, %.1fs after the slice deletion: "+
-		"%d calls in a row reached remote A after %d that did not",
-		settled.Sub(pausedAt).Seconds(), settled.Sub(gone).Seconds(), settleCalls, len(misses))
-	if len(misses) > 0 {
-		t.Logf("zone outage: the calls that did not reach remote A: %s", strings.Join(misses, "; "))
-	}
-	for i := 1; i <= 20; i++ {
-		body, err := h.call(ctx, siteURL)
-		if err != nil || body != h.remoteA.body {
-			h.logCallerBackends(ctx, t)
-			failPaused("call %d of 20 during the zone outage: body %q, error %v; want %q", i, body, err, h.remoteA.body)
-		}
-	}
-	t.Logf("zone outage: 20 calls reached remote A, %.1fs after the pause", time.Since(pausedAt).Seconds())
 	first, err := outageStatus()
 	logStatusTimes(t, "zone outage", pausedAt, outageChecks, first)
 	if err != nil {

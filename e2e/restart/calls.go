@@ -28,6 +28,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	discoveryv1 "k8s.io/api/discovery/v1"
 )
 
 // callLoop is the shell loop of startCallsTo; $1 is its directory, $2 the URL.
@@ -93,14 +95,6 @@ func (h *harness) call(ctx context.Context, url string) (string, error) {
 	return strings.TrimSpace(out), nil
 }
 
-// callsSettle is callsSettleIn with the one body want.
-//
-//nolint:unparam // n is part of the settle's bound (C73); every call site states it
-func (h *harness) callsSettle(ctx context.Context, url, want string, n int,
-	deadline time.Time) (time.Time, []string, error) {
-	return h.callsSettleIn(ctx, url, []string{want}, n, deadline)
-}
-
 // callsSettleIn calls url from the caller pod until n calls in a row answer
 // one of want. It returns the time the last of those calls ended, together
 // with the descriptions of the earlier calls that did not answer one of
@@ -110,10 +104,6 @@ func (h *harness) callsSettleIn(ctx context.Context, url string, want []string, 
 	deadline time.Time) (time.Time, []string, error) {
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-	wanted := fmt.Sprintf("one of %q", want)
-	if len(want) == 1 {
-		wanted = fmt.Sprintf("%q", want[0])
-	}
 	var misses []string
 	for inARow := 0; ; {
 		body, err := h.call(ctx, url)
@@ -125,12 +115,126 @@ func (h *harness) callsSettleIn(ctx context.Context, url string, want []string, 
 			}
 		case ctx.Err() != nil:
 			return time.Time{}, misses, fmt.Errorf("no %d calls in a row answered %s by the deadline; "+
-				"the calls that did not: %s", n, wanted, strings.Join(misses, "; "))
+				"the calls that did not: %s", n, oneOf(want), strings.Join(misses, "; "))
 		default:
 			inARow = 0
 			misses = append(misses, fmt.Sprintf("body %q, error %v", body, err))
 		}
 	}
+}
+
+// oneOf names the bodies want for a message: the one body quoted, or "one of"
+// and the quoted list.
+func oneOf(want []string) string {
+	if len(want) == 1 {
+		return fmt.Sprintf("%q", want[0])
+	}
+	return fmt.Sprintf("one of %q", want)
+}
+
+// The bounds of a failover (C73).
+const (
+	// failoverSliceLimit is how long the other gateway pods may take, from the
+	// fault, to find a server's member dead and delete its slice, or the
+	// server's own pod to find its remote silent and withdraw (K29).
+	failoverSliceLimit = 15 * time.Second
+	// failoverSettleLimit is how long the caller's node may take, from the
+	// slice's change, to drop the server's pod from the Service's backends: a
+	// longer wait has another cause.
+	failoverSettleLimit = 5 * time.Second
+)
+
+// failover is what a site's callers must see after a fault (C73).
+type failover struct {
+	site, url string    // the site and its URL for the callers
+	since     time.Time // when the fault began; the 15 s count from it
+	nodes     []string  // the gateway servers whose slice of the site must go
+	// gone is sliceAbsent after a server's outage, sliceNotReady after a
+	// remote's.
+	gone   func(*discoveryv1.EndpointSlice) bool
+	want   []string // the bodies that answer afterwards
+	settle int      // calls in a row that settle
+	// calls is the number of calls after the settle: all answer one of want,
+	// and each of want answers at least once; 0 for none.
+	calls int
+}
+
+// awaitFailover runs C73's steps and logs each with the prefix phase. First
+// the slice of f.site of every node in f.nodes is gone within 15 s of
+// f.since. Then f.settle calls in a row answer one of f.want within 5 s of
+// the last slice going. Then f.calls calls answer one of f.want, and each
+// body of f.want answers at least once. It returns when the calls settled.
+//
+// The settle counts only from the slices' change. Before it, calls that
+// happen to answer f.want in a row prove nothing, and a later call still
+// reaches the dead server. After it, the API shows the slice gone before the
+// caller's node has dropped the server's pod from the Service's backends; a
+// call sent there connects to the dead server and times out (carry-over item
+// 37, R55).
+//
+// On a failed settle or call it logs the caller's backends of the site while
+// the fault still holds. It returns the error; the caller ends the fault and
+// fails.
+func (h *harness) awaitFailover(t *testing.T, phase string, f failover) (settled time.Time, err error) {
+	t.Helper()
+	ctx := t.Context()
+	// A slice that exists and is not ready is gone for sliceNotReady only.
+	what := "deleted"
+	if f.gone(&discoveryv1.EndpointSlice{}) {
+		what = "not ready"
+	}
+	// The waits run one after another, each to the same deadline.
+	var gone time.Time
+	for _, node := range f.nodes {
+		seen, name, err := h.waitSiteSlice(ctx, f.site, node, 250*time.Millisecond,
+			time.Until(f.since.Add(failoverSliceLimit)), what, f.gone)
+		if err != nil {
+			return time.Time{}, fmt.Errorf("%s: %w", phase, err)
+		}
+		// A slice already gone when its wait starts is seen as gone then, and
+		// its name as "(none seen)".
+		t.Logf("%s: slice %s of %s for %s %s %.1fs after the fault",
+			phase, name, node, f.site, what, seen.Sub(f.since).Seconds())
+		if seen.After(gone) {
+			gone = seen
+		}
+	}
+	wanted := oneOf(f.want)
+	settled, misses, err := h.callsSettleIn(ctx, f.url, f.want, f.settle, gone.Add(failoverSettleLimit))
+	if err != nil {
+		h.logSiteBackends(ctx, t, f.site)
+		return time.Time{}, fmt.Errorf("%s: %s does not settle on %s within %s of its last slice being %s: %w",
+			phase, f.site, wanted, failoverSettleLimit, what, err)
+	}
+	t.Logf("%s: the calls settled %.1fs after the fault, %.1fs after the last slice was %s: "+
+		"%d calls in a row answered %s after %d that did not",
+		phase, settled.Sub(f.since).Seconds(), settled.Sub(gone).Seconds(), what, f.settle, wanted, len(misses))
+	if len(misses) > 0 {
+		t.Logf("%s: the calls that did not answer %s: %s", phase, wanted, strings.Join(misses, "; "))
+	}
+	if f.calls == 0 {
+		return settled, nil
+	}
+	answered := map[string]int{}
+	for i := 1; i <= f.calls; i++ {
+		body, err := h.call(ctx, f.url)
+		if err != nil || !slices.Contains(f.want, body) {
+			h.logSiteBackends(ctx, t, f.site)
+			return time.Time{}, fmt.Errorf("%s: call %d of %d after the settle: body %q, error %v; want %s",
+				phase, i, f.calls, body, err, wanted)
+		}
+		answered[body]++
+	}
+	for _, body := range f.want {
+		if answered[body] == 0 {
+			h.logSiteBackends(ctx, t, f.site)
+			return time.Time{}, fmt.Errorf("%s: none of %d calls after the settle answered %q; by body %v",
+				phase, f.calls, body, answered)
+		}
+	}
+	t.Logf("%s: %d calls answered by body %v, %.1fs after the fault",
+		phase, f.calls, answered, time.Since(f.since).Seconds())
+	return settled, nil
 }
 
 // startCalls is startCallsTo with siteURL.

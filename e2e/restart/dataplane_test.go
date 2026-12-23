@@ -231,51 +231,18 @@ func TestNodeOutageStopsCalls(t *testing.T) {
 	pod := h.gatewayPodOn(t, h.worker1)
 	releasedBefore := h.releasedTotal(t, pod, h.remoteA)
 
-	// failPaused unpauses worker-1 before the diagnostics, which read its
-	// pod's log and status.
-	failPaused := func(format string, args ...any) {
-		t.Helper()
-		if err := unpauseNode(context.Background(), h.worker1); err != nil {
-			t.Logf("%v", err)
-		}
-		h.dumpDiagnostics(t)
-		t.Fatalf(format, args...)
-	}
+	failPaused := h.failPaused(t, []string{h.worker1})
 	pausedAt := h.pauseNodes(t, h.worker1)
 	outageChecks := h.outageChecks()
 	outageStatus := h.startStatusWait(t.Context(), pausedAt, 30*time.Second, outageChecks...)
-	gone, name, err := h.waitSlice(t.Context(), h.worker1, 250*time.Millisecond, time.Until(pausedAt.Add(15*time.Second)),
-		"deleted", sliceAbsent)
+	_, err := h.awaitFailover(t, "outage", failover{
+		site: siteName, url: siteURL, since: pausedAt,
+		nodes: []string{h.worker1}, gone: sliceAbsent,
+		want: []string{h.remoteB.body}, settle: 3, calls: 20,
+	})
 	if err != nil {
-		failPaused("outage: %v", err)
+		failPaused("%v", err)
 	}
-	t.Logf("outage: slice %s deleted %.1fs after the pause", name, gone.Sub(pausedAt).Seconds())
-	// The API shows the slice gone before the caller's node has dropped
-	// worker-1's pod from the Service's backends; a call sent there connects
-	// to the paused node and times out (carry-over item 37, R55). So the 20
-	// calls wait until settleCalls calls in a row reach remote B, at most
-	// settleLimit after the deletion was seen: a longer wait has another
-	// cause.
-	const settleCalls, settleLimit = 3, 5 * time.Second
-	settled, misses, err := h.callsSettle(t.Context(), siteURL, h.remoteB.body, settleCalls, gone.Add(settleLimit))
-	if err != nil {
-		h.logCallerBackends(t.Context(), t)
-		failPaused("outage: the caller's data plane did not settle within %s of the slice deletion: %v",
-			settleLimit, err)
-	}
-	t.Logf("outage: the caller's data plane settled %.1fs after the slice deletion: %d calls in a row "+
-		"reached remote B after %d that did not", settled.Sub(gone).Seconds(), settleCalls, len(misses))
-	if len(misses) > 0 {
-		t.Logf("outage: the calls that did not reach remote B: %s", strings.Join(misses, "; "))
-	}
-	for i := 1; i <= 20; i++ {
-		body, err := h.call(t.Context(), siteURL)
-		if err != nil || body != h.remoteB.body {
-			h.logCallerBackends(t.Context(), t)
-			failPaused("call %d of 20 during the outage: body %q, error %v; want %q", i, body, err, h.remoteB.body)
-		}
-	}
-	t.Logf("outage: 20 calls reached remote B, %.1fs after the pause", time.Since(pausedAt).Seconds())
 	first, err := outageStatus()
 	logStatusTimes(t, "outage", pausedAt, outageChecks, first)
 	if err != nil {
@@ -368,6 +335,26 @@ func (h *harness) pauseNodes(t *testing.T, nodes ...string) time.Time {
 		}
 	}
 	return time.Now()
+}
+
+// failPaused returns the function that unpauses nodes, runs logMore and the
+// diagnostics, and fails the test. The nodes are unpaused first, because the
+// diagnostics read their pods' logs and status.
+func (h *harness) failPaused(t *testing.T, nodes []string, logMore ...func()) func(format string, args ...any) {
+	t.Helper()
+	return func(format string, args ...any) {
+		t.Helper()
+		for _, node := range nodes {
+			if err := unpauseNode(context.Background(), node); err != nil {
+				t.Logf("%v", err)
+			}
+		}
+		for _, log := range logMore {
+			log()
+		}
+		h.dumpDiagnostics(t)
+		t.Fatalf(format, args...)
+	}
 }
 
 // unpauseNode unpauses node's container if it is paused.

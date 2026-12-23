@@ -219,24 +219,13 @@ func TestPacketLossLetsGoAndRecovers(t *testing.T) {
 	// Worker-1's pod withdraws from acme once its prober finds remote A
 	// silent (K29); then the caller's node needs up to 5 s to drop the pod
 	// from the Service's backends (C73).
-	notReady, name, err := h.waitSlice(ctx, h.worker1, 250*time.Millisecond, time.Until(start.Add(15*time.Second)),
-		"not ready", sliceNotReady)
+	settled, err := h.awaitFailover(t, "packet loss", failover{
+		site: siteName, url: siteURL, since: start,
+		nodes: []string{h.worker1}, gone: sliceNotReady,
+		want: []string{h.remoteB.body}, settle: 3,
+	})
 	if err != nil {
-		t.Fatalf("packet loss: %v", err)
-	}
-	t.Logf("packet loss: slice %s not ready %.1fs after the start", name, notReady.Sub(start).Seconds())
-	const settleCalls, settleLimit = 3, 5 * time.Second
-	settled, misses, err := h.callsSettle(ctx, siteURL, h.remoteB.body, settleCalls, notReady.Add(settleLimit))
-	if err != nil {
-		h.logCallerBackends(ctx, t)
-		t.Fatalf("packet loss: acme does not answer through remote B within %s of the slice turning not ready: %v",
-			settleLimit, err)
-	}
-	t.Logf("packet loss: the calls settled %.1fs after the start, %.1fs after the slice turned not ready: "+
-		"%d calls in a row reached remote B after %d that did not",
-		settled.Sub(start).Seconds(), settled.Sub(notReady).Seconds(), settleCalls, len(misses))
-	if len(misses) > 0 {
-		t.Logf("packet loss: the calls that did not reach remote B: %s", strings.Join(misses, "; "))
+		t.Fatal(err)
 	}
 
 	var released float64
