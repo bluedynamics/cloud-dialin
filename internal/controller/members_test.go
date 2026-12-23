@@ -360,6 +360,83 @@ func TestSlicesOfAGoneNodeAreDeleted(t *testing.T) {
 	}, time.Second, 50*time.Millisecond)
 }
 
+// setReady gives node the Ready condition status and waits until the
+// controller's cache has it, so the first sweep judges the node by it.
+func setReady(t *testing.T, cached client.Client, node *corev1.Node, status corev1.ConditionStatus) {
+	t.Helper()
+	var n corev1.Node
+	require.NoError(t, env.Client.Get(t.Context(), client.ObjectKeyFromObject(node), &n))
+	n.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: status}}
+	require.NoError(t, env.Client.Status().Update(t.Context(), &n))
+	eventually(t, func(c *assert.CollectT) {
+		var got corev1.Node
+		if assert.NoError(c, cached.Get(context.Background(), client.ObjectKeyFromObject(node), &got)) {
+			assert.Equal(c, n.Status.Conditions[0].Status, readyStatus(&got))
+		}
+	})
+}
+
+func readyStatus(n *corev1.Node) corev1.ConditionStatus {
+	for _, c := range n.Status.Conditions {
+		if c.Type == corev1.NodeReady {
+			return c.Status
+		}
+	}
+	return ""
+}
+
+// A gateway node that failed keeps no slices unless its member is alive: a
+// pod start that died before its Lease named it leaves slices that no delete
+// for a dead holder selects, and no new start on a failed node clears them.
+// A node that is ready, or whose Ready condition is unknown to the API, keeps
+// its slices: a pod there may be starting.
+func TestSlicesOfAFailedNodeAreDeleted(t *testing.T) {
+	ns := newNamespace(t)
+	cached := startMembers(t, ns)
+	failed := createNode(t, ns, "failed", gatewayNode(ns, ""), nil)
+	unknown := createNode(t, ns, "unknown", gatewayNode(ns, ""), nil)
+	failedAlive := createNode(t, ns, "failed-alive", gatewayNode(ns, ""), nil)
+	ready := createNode(t, ns, "ready", gatewayNode(ns, ""), nil)
+	unreported := createNode(t, ns, "unreported", gatewayNode(ns, ""), nil)
+	setReady(t, cached, failed, corev1.ConditionFalse)
+	setReady(t, cached, unknown, corev1.ConditionUnknown)
+	setReady(t, cached, failedAlive, corev1.ConditionFalse)
+	setReady(t, cached, ready, corev1.ConditionTrue)
+	waitCached(t, cached, unreported)
+	alive := memberLease(ns, failedAlive.Name, "gw-failed-alive")
+	alive.Spec.LeaseDurationSeconds = new(int32(3600)) // alive throughout the test
+	create(t, alive)
+
+	deleted := []*discoveryv1.EndpointSlice{
+		testSlice(ns, "acme", failed.Name, "gw-failed"),
+		testSlice(ns, "other", failed.Name, "gw-failed"),
+		testSlice(ns, "acme", unknown.Name, "gw-unknown"),
+	}
+	kept := []*discoveryv1.EndpointSlice{
+		testSlice(ns, "acme", failedAlive.Name, "gw-failed-alive-earlier"),
+		testSlice(ns, "acme", ready.Name, "gw-ready"),
+		testSlice(ns, "acme", unreported.Name, "gw-unreported"),
+	}
+	for _, s := range append(kept, deleted...) {
+		create(t, s)
+	}
+
+	create(t, memberGateway(ns))
+	eventually(t, func(c *assert.CollectT) {
+		for _, s := range deleted {
+			absent(c, ns, s.Name, &discoveryv1.EndpointSlice{})
+		}
+	})
+	require.Never(t, func() bool {
+		for _, s := range kept {
+			if !exists(ns, s.Name, &discoveryv1.EndpointSlice{}) {
+				return true
+			}
+		}
+		return false
+	}, time.Second, 50*time.Millisecond)
+}
+
 func TestEndpointReadyFollowsTheLease(t *testing.T) {
 	ns := newNamespace(t)
 	startMembers(t, ns)
@@ -738,6 +815,42 @@ func TestDeadMemberSlicesAreDeletedAgainEveryMinute(t *testing.T) {
 		assert.False(t, sel.Matches(labels.Set(newer.Labels)), "not the pod start gw-new: %s", sel)
 		assert.False(t, sel.Matches(labels.Set(otherGateway.Labels)), "not another gateway's slice: %s", sel)
 	}
+}
+
+// A container that restarted in place renewed its node's Lease and died
+// before it deleted the slices of the start before it; then the node failed.
+// The Lease names the new start, so the delete for the dead holder misses the
+// earlier start's slice. The first sweep after the Lease turned dead removes
+// it. The Lease is renewed at pass 1 and expires at pass 3, 600 s later; the
+// sweep at pass 2 still sees the member alive.
+func TestSweepRemovesAnEarlierStartsSliceOfAFailedNode(t *testing.T) {
+	const ns = "members-failed-node"
+	cached, cs, clk := timerFixture(ns)
+	var node corev1.Node
+	require.NoError(t, cached.Get(context.Background(), types.NamespacedName{Name: "worker-1"}, &node))
+	node.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionFalse}}
+	require.NoError(t, cached.Status().Update(context.Background(), &node))
+	lease := memberLease(ns, "worker-1", "gw-new")
+	lease.Spec.LeaseDurationSeconds = new(int32(timerDuration / time.Second))
+	lease.Spec.RenewTime = new(metav1.NewMicroTime(clk.Now()))
+	earlier := testSlice(ns, "acme", "worker-1", "gw-earlier")
+	for _, obj := range []runtime.Object{lease, earlier} {
+		require.NoError(t, cs.Tracker().Add(obj))
+	}
+
+	var present snapshots
+	passDone := startTimers(t, cached, cs, clk, []time.Duration{300 * time.Second, 300 * time.Second}, func(n int) {
+		_, err := cs.Tracker().Get(discoveryv1.SchemeGroupVersion.WithResource("endpointslices"), ns, earlier.Name)
+		if err == nil {
+			present.take(n, 1)
+		} else {
+			present.take(n, 0)
+		}
+	})
+
+	passDone(3)
+	assert.Equal(t, []int{1, 1, 0}, present.afterPasses(3),
+		"the earlier start's slice after each pass: kept while the member is alive, gone once it is dead")
 }
 
 // The sweep of orphaned slices and address states runs at the first pass and

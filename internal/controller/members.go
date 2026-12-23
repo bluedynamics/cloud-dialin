@@ -331,9 +331,7 @@ func (w *worker) pass(ctx context.Context) time.Duration {
 	w.deleteDeadSlices(ctx, &gw, dead, now)
 	w.deleteExpiredLeases(ctx, &gw, current, leases.Items, dead)
 	if !now.Before(w.nextSweep) {
-		// A node whose member is alive counts as a gateway node: the cache
-		// may not have its labels yet, and its pod writes slices and state.
-		w.sweep(ctx, &gw, nodes.Items, current.Union(w.aliveNodes(leases.Items)), now)
+		w.sweep(ctx, &gw, nodes.Items, w.aliveNodes(leases.Items), now)
 	}
 	return interval
 }
