@@ -18,6 +18,9 @@ The [releases page on GitHub](https://github.com/bluedynamics/cloud-dialin/relea
 Versions follow Semantic Versioning.
 A release tag is `v` and the version, such as `v1.0.0`.
 A tag with a pre-release suffix, such as `v1.0.0-rc.1`, makes a pre-release.
+A release tag has no build metadata, such as `+build.1`.
+The release checks the tag first.
+For any other tag, it publishes nothing.
 
 A release runs the full tests first.
 The unit tests, the envtest tests, and the end-to-end tests must pass.

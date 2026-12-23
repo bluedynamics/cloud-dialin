@@ -24,9 +24,6 @@ Plan 4b's runs measured two related behaviours the suite can pin:
 
 These findings are not documentation; each is a change to the chart, the workflow or the measurement of a limit.
 
-55. **A release tag that is not semver passes the image push and fails at `helm package`.**
-    `how-to/develop.md` documents the behaviour and says to delete the images of a bad tag.
-    Validate the tag in the first job of `.github/workflows/release.yml`.
 56. **A cert-manager capability check could fail fast.**
     `.Capabilities.APIVersions.Has "cert-manager.io/v1"` in the chart's templates gives a clear error at install time.
     Without cert-manager's CRDs, `helm install` already fails with `no matches for kind "Certificate" in version "cert-manager.io/v1"` (seen on kind in the fix wave); the check would only word it better.

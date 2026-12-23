@@ -160,10 +160,20 @@ The release workflow first runs the tests on the two tested CNIs: kindnet and Ci
 It then pushes the two images.
 It builds the binaries and packages the chart in jobs that follow the images.
 
-The workflow starts on every tag that begins with `v`, and it does not check the version.
-A tag that is not a Semantic Versioning version pushes the images.
-The step `helm package` then fails, and the release publishes no chart.
-Delete the images of such a tag from the registry, and push a correct tag.
+The workflow starts on every tag that begins with `v`.
+Its first job checks that the tag is `v` and a Semantic Versioning version without build metadata.
+For any other tag, the job fails.
+The workflow then builds and publishes nothing.
+Delete the wrong tag with `git push --delete origin <tag>`.
+Then push a correct tag.
+
+Check a tag before you push it:
+
+```shell
+hack/check-release-tag.sh v1.2.3
+```
+
+The script prints nothing for a correct tag and names the rule for a wrong one.
 
 Check the release configuration and build the archives without publishing:
 
