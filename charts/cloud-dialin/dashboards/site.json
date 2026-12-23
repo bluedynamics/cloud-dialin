@@ -109,7 +109,24 @@
         }
       ],
       "fieldConfig": {
-        "defaults": {},
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          }
+        },
         "overrides": []
       },
       "options": {}
@@ -164,7 +181,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum(dialin_peer_held_pods{namespace=~\"$namespace\", gateway=~\"$gateway\", site=~\"$site\"} >= 1) or vector(0)",
+          "expr": "count(max by (namespace, gateway, site, peer) (dialin_peer_held_pods{namespace=~\"$namespace\", gateway=~\"$gateway\", site=~\"$site\"}) >= 1) or vector(0)",
           "datasource": {
             "type": "prometheus",
             "uid": "${datasource}"
@@ -172,7 +189,24 @@
         }
       ],
       "fieldConfig": {
-        "defaults": {},
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          }
+        },
         "overrides": []
       },
       "options": {}
