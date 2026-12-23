@@ -134,6 +134,7 @@ e2e-cluster: kind helm ## Create the kind cluster for CNI=kindnet|cilium, instal
 	$(KIND) create cluster --name $(KIND_CLUSTER) --image $(KIND_NODE_IMAGE) --config e2e/setup/kind-$(CNI).yaml
 	if [ "$(CNI)" = cilium ]; then CILIUM_VERSION=$(CILIUM_VERSION) HELM="$(HELM)" e2e/setup/install-cilium.sh $(KIND_CLUSTER); fi
 	CERT_MANAGER_VERSION=$(CERT_MANAGER_VERSION) e2e/setup/install-cert-manager.sh $(KIND_CLUSTER)
+	e2e/setup/pin-dns.sh $(KIND_CLUSTER)
 	for img in $(GATEWAY_IMG) $(PREGATE_IMG); do \
 		if $(CONTAINER_TOOL) image inspect $$img >/dev/null 2>&1; then \
 			$(KIND) load docker-image $$img --name $(KIND_CLUSTER); \
@@ -151,6 +152,7 @@ E2E_RESTART_TESTS = TestRestart
 E2E_DATAPLANE_TESTS = TestService|TestIsolation|TestDrain|TestNodeOutage|TestLargeDownload
 E2E_CONTROLLER_TESTS = TestChanging|TestCallers|TestSiteStatus
 E2E_SLICE_TESTS = TestContainerRestart|TestTwoSlices
+E2E_ZONE_TESTS = TestZone|TestRollout|TestTwoInterfaces|TestCrosswise
 
 # e2e-go-test loads the controller, the gateway and the remote image, which
 # the caller pod runs, into the cluster, deploys the controller (e2e-deploy),
@@ -178,9 +180,13 @@ test-controller: kind lint-e2e docker-build docker-build-gateway e2e-remote-imag
 test-slices: kind lint-e2e docker-build docker-build-gateway e2e-remote-image ## Run the slice tests (container restart in place, two slices for one pod) in the CNI=kindnet|cilium cluster.
 	$(call e2e-go-test,$(E2E_SLICE_TESTS),20m)
 
+.PHONY: test-zones
+test-zones: kind lint-e2e docker-build docker-build-gateway e2e-remote-image ## Run the zone tests (zone outage, rollouts, two interfaces, crosswise hosts) in the CNI=kindnet|cilium cluster.
+	$(call e2e-go-test,$(E2E_ZONE_TESTS),40m)
+
 .PHONY: test-e2e
-test-e2e: kind lint-e2e docker-build docker-build-gateway e2e-remote-image ## Run the restart-recovery, the data-plane, the controller and the slice tests in the CNI=kindnet|cilium cluster.
-	$(call e2e-go-test,$(E2E_RESTART_TESTS)|$(E2E_DATAPLANE_TESTS)|$(E2E_CONTROLLER_TESTS)|$(E2E_SLICE_TESTS),80m)
+test-e2e: kind lint-e2e docker-build docker-build-gateway e2e-remote-image ## Run the restart-recovery, the data-plane, the controller, the slice and the zone tests in the CNI=kindnet|cilium cluster.
+	$(call e2e-go-test,$(E2E_RESTART_TESTS)|$(E2E_DATAPLANE_TESTS)|$(E2E_CONTROLLER_TESTS)|$(E2E_SLICE_TESTS)|$(E2E_ZONE_TESTS),80m)
 
 .PHONY: e2e-cluster-delete
 e2e-cluster-delete: kind ## Delete the kind cluster for CNI=kindnet|cilium.

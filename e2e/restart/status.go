@@ -106,8 +106,6 @@ func peerOn(site, address, node string) statusCheck {
 
 // siteCondition is the check that site's status has the condition typ with
 // status and reason; an empty reason matches any.
-//
-//nolint:unparam // a shared check; the tests so far check acme only
 func siteCondition(site, typ string, status metav1.ConditionStatus, reason string) statusCheck {
 	is := func(s *v1alpha1.DialinSite, _ *v1alpha1.DialinGateway) bool {
 		return hasCondition(s.Status.Conditions, typ, status, reason)
@@ -121,6 +119,8 @@ func siteCondition(site, typ string, status metav1.ConditionStatus, reason strin
 
 // gatewayCondition is the check that the gateway's status has the condition
 // typ with status and reason; an empty reason matches any.
+//
+//nolint:unparam // a shared check; the tests so far check Degraded only
 func gatewayCondition(typ string, status metav1.ConditionStatus, reason string) statusCheck {
 	is := func(_ *v1alpha1.DialinSite, gw *v1alpha1.DialinGateway) bool {
 		return hasCondition(gw.Status.Conditions, typ, status, reason)

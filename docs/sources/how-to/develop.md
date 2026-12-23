@@ -85,13 +85,13 @@ make test-e2e
 make e2e-cluster-delete
 ```
 
-`make e2e-cluster` creates the cluster with kind and installs cert-manager.
+`make e2e-cluster` creates the cluster with kind, installs cert-manager, and pins the cluster DNS to the control-plane node.
 `make test-e2e` builds the images, loads them into the cluster, installs the chart with `e2e/setup/chart-values.yaml`, and runs the tests.
 The tests take a long time.
 
 Set `CNI=cilium` on each of the three commands to use Cilium instead of the default CNI, kindnet.
 The name of the cluster is `cloud-dialin-<CNI>`.
-To run a part of the tests, use one of `test-restart`, `test-dataplane`, `test-controller`, or `test-slices`.
+To run a part of the tests, use one of `test-restart`, `test-dataplane`, `test-controller`, `test-slices`, or `test-zones`.
 
 (develop-deploy)=
 ## Deploy to a cluster
