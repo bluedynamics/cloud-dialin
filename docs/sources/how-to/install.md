@@ -68,6 +68,16 @@ It holds the leader election Lease:
 kubectl -n cloud-dialin-system get lease dialin.bluedynamics.eu -o jsonpath='{.spec.holderIdentity}'
 ```
 
+Right after the rollout, a create or a change of a gateway or a site can fail for a few seconds.
+The error names the webhook and ends with `connection refused`:
+
+```text
+failed calling webhook "vdialingateway-v1alpha1.kb.io": failed to call webhook: Post "https://cloud-dialin-webhook.cloud-dialin-system.svc:443/validate-dialin-bluedynamics-eu-v1alpha1-dialingateway?timeout=10s": dial tcp 10.96.153.160:443: connect: connection refused
+```
+
+The pods are ready before the nodes route the webhook Service to them.
+Repeat the command after a few seconds.
+
 (install-values)=
 ## Choose values
 
