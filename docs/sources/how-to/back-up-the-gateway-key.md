@@ -272,11 +272,17 @@ If you keep more than one backup, pick the one whose public key matches the mess
 
 Another object controls the Secret `<gateway>-key`.
 The gateway does not use the Secret.
-The message names the owner.
-In this test, a ConfigMap was the owner:
+The message names the owner and what follows the delete of the Secret.
+For a gateway with a public key and a ConfigMap as the owner, it reads:
 
 ```text
-Secret main-key is controlled by ConfigMap other, UID ff87b3c5-c5d1-4e71-94b0-b92e35c87c59, not by this gateway, which does not use it. If that owner was deleted, the garbage collector deletes the Secret and the gateway then continues.
+Secret main-key is controlled by ConfigMap other, UID ff87b3c5-c5d1-4e71-94b0-b92e35c87c59, not by this gateway, which does not use it. If that owner was deleted, the garbage collector deletes the Secret. Then restore the Secret with the gateway's key, public key frwK72o7AD9ayhvaxbxmTw1t68+/mItqFvRZ+Qb3wQY=, from a backup.
+```
+
+For a gateway without a public key, the message says that the gateway then generates a new key.
+
+```{versionchanged} 0.1.1
+The message says what follows the delete of the Secret, for a gateway with and without a public key.
 ```
 
 The recovery depends on whether the gateway has a `status.publicKey`.
