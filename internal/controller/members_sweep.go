@@ -37,13 +37,26 @@ import (
 )
 
 // sweep deletes the slices and address states of the gateway that belong to
-// no gateway node. After a failure the next sweep waits sweepRetryMin, then
-// twice as long at each failure up to sweepInterval; a success resets it.
+// no gateway node, and the slices of gateway nodes that failed. nodes are the
+// nodes that match the gateway's nodeSelector, alive the nodes with a live
+// member. A node with a live member counts as a gateway node that has not
+// failed: the cache may not have its labels or its readiness yet, and its pod
+// writes slices and state. The address state of a failed node stays, so that
+// the pod that starts there when the node is back takes its tunnels over.
+// After a failure the next sweep waits sweepRetryMin, then twice as long at
+// each failure up to sweepInterval; a success resets it.
 func (w *worker) sweep(ctx context.Context, gw *v1alpha1.DialinGateway, nodes []corev1.Node,
-	gatewayNodes sets.Set[string], now time.Time) {
-	err := errors.Join(w.sweepSlices(ctx, gw, gatewayNodes), w.sweepStates(ctx, gw, nodes, gatewayNodes))
+	alive sets.Set[string], now time.Time) {
+	gatewayNodes, keepSlices := alive.Clone(), alive.Clone()
+	for i := range nodes {
+		gatewayNodes.Insert(nodes[i].Name)
+		if !nodeFailed(&nodes[i]) {
+			keepSlices.Insert(nodes[i].Name)
+		}
+	}
+	err := errors.Join(w.sweepSlices(ctx, gw, keepSlices), w.sweepStates(ctx, gw, nodes, gatewayNodes))
 	if err != nil {
-		logError(ctx, err, "sweep the slices and address states of gone nodes")
+		logError(ctx, err, "sweep the slices and address states of gone and failed nodes")
 		w.sweepRetry = min(max(2*w.sweepRetry, sweepRetryMin), sweepInterval)
 		w.nextSweep = now.Add(w.sweepRetry)
 		return
@@ -52,13 +65,26 @@ func (w *worker) sweep(ctx context.Context, gw *v1alpha1.DialinGateway, nodes []
 	w.nextSweep = now.Add(sweepInterval)
 }
 
-// sweepSlices deletes the gateway's slices whose node label matches no
-// gateway node, with one call per node label value. Such slices are left
-// when a pod died before its holder reached a Lease and no new pod comes to
-// its node to delete them.
-func (w *worker) sweepSlices(ctx context.Context, gw *v1alpha1.DialinGateway, gatewayNodes sets.Set[string]) error {
+// nodeFailed reports whether the node's Ready condition is False or Unknown.
+// A node without the condition has not reported yet and counts as not failed.
+func nodeFailed(node *corev1.Node) bool {
+	for _, c := range node.Status.Conditions {
+		if c.Type == corev1.NodeReady {
+			return c.Status != corev1.ConditionTrue
+		}
+	}
+	return false
+}
+
+// sweepSlices deletes the gateway's slices whose node label matches none of
+// keepNodes, with one call per node label value. Such slices are left when a
+// pod died before its holder reached a Lease, or before it deleted the slices
+// of the start before it, and no new pod comes to its node to delete them:
+// the node left the gateway or failed. The deletes for a dead holder select
+// only the identity that the node's Lease names.
+func (w *worker) sweepSlices(ctx context.Context, gw *v1alpha1.DialinGateway, keepNodes sets.Set[string]) error {
 	keep := sets.New[string]()
-	for node := range gatewayNodes {
+	for node := range keepNodes {
 		keep.Insert(epslices.LabelValue(node))
 	}
 	api := w.members.Clientset.DiscoveryV1().EndpointSlices(gw.Namespace)
@@ -81,7 +107,7 @@ func (w *worker) sweepSlices(ctx context.Context, gw *v1alpha1.DialinGateway, ga
 			errs = append(errs, err)
 			continue
 		}
-		logf.FromContext(ctx).Info("deleted the slices of a node that is no gateway node", "node", value)
+		logf.FromContext(ctx).Info("deleted the slices of a node that left the gateway or failed", "node", value)
 	}
 	return errors.Join(errs...)
 }
