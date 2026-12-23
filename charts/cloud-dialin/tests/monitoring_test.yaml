@@ -126,6 +126,49 @@ tests:
       - equal: {path: "spec.groups[1].rules[0].labels.severity", value: page}
       - equal: {path: metadata.labels.release, value: prometheus}
 
+  - it: alerts when no controller leads, with the ServiceMonitor
+    template: templates/prometheusrule.yaml
+    set:
+      monitoring.prometheusRule.enabled: true
+      monitoring.serviceMonitor.enabled: true
+    asserts:
+      - lengthEqual: {path: "spec.groups[1].rules", count: 5}
+      - equal: {path: "spec.groups[1].rules[4].alert", value: DialinControllerDown}
+      - equal:
+          path: "spec.groups[1].rules[4].expr"
+          value: 'absent(leader_election_master_status{job="cloud-dialin-metrics", namespace="cloud-dialin-system"} == 1)'
+      - equal: {path: "spec.groups[1].rules[4].for", value: 5m}
+      - equal: {path: "spec.groups[1].rules[4].labels.severity", value: critical}
+  - it: leaves out the controller alert when the controller is not scraped
+    template: templates/prometheusrule.yaml
+    set:
+      monitoring.prometheusRule.enabled: true
+      monitoring.serviceMonitor.enabled: true
+      metrics.enabled: false
+    asserts:
+      - lengthEqual: {path: "spec.groups[1].rules", count: 4}
+  - it: keeps the alert group for the controller alert alone
+    template: templates/prometheusrule.yaml
+    set:
+      monitoring.prometheusRule.enabled: true
+      monitoring.serviceMonitor.enabled: true
+      monitoring.prometheusRule.alerts.siteDown.enabled: false
+      monitoring.prometheusRule.alerts.siteNotZoneRedundant.enabled: false
+      monitoring.prometheusRule.alerts.gatewayServerGone.enabled: false
+      monitoring.prometheusRule.alerts.duplicateIdentity.enabled: false
+    asserts:
+      - lengthEqual: {path: spec.groups, count: 2}
+      - lengthEqual: {path: "spec.groups[1].rules", count: 1}
+      - equal: {path: "spec.groups[1].rules[0].alert", value: DialinControllerDown}
+  - it: drops the controller alert when it is disabled
+    template: templates/prometheusrule.yaml
+    set:
+      monitoring.prometheusRule.enabled: true
+      monitoring.serviceMonitor.enabled: true
+      monitoring.prometheusRule.alerts.controllerDown.enabled: false
+    asserts:
+      - lengthEqual: {path: "spec.groups[1].rules", count: 4}
+
   - it: ships two dashboards as labelled ConfigMaps
     template: templates/dashboards.yaml
     set:

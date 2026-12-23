@@ -1,5 +1,7 @@
 {{- if .Values.monitoring.prometheusRule.enabled }}
 {{- $alerts := .Values.monitoring.prometheusRule.alerts }}
+{{- /* Only a scraped controller can be absent. */}}
+{{- $controllerDown := and $alerts.controllerDown.enabled .Values.monitoring.serviceMonitor.enabled .Values.metrics.enabled }}
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
 metadata:
@@ -28,7 +30,7 @@ spec:
           expr: avg_over_time(dialin_site:ready:avg5m[7d])
         - record: dialin_site:availability:ratio_30d
           expr: avg_over_time(dialin_site:ready:avg5m[30d])
-    {{- if or $alerts.siteDown.enabled $alerts.siteNotZoneRedundant.enabled $alerts.gatewayServerGone.enabled $alerts.duplicateIdentity.enabled }}
+    {{- if or $alerts.siteDown.enabled $alerts.siteNotZoneRedundant.enabled $alerts.gatewayServerGone.enabled $alerts.duplicateIdentity.enabled $controllerDown }}
     - name: cloud-dialin-alerts
       rules:
         {{- if $alerts.siteDown.enabled }}
@@ -66,6 +68,17 @@ spec:
             severity: {{ $alerts.duplicateIdentity.severity }}
           annotations:
             summary: {{ `Peer {{ $labels.peer }} of site {{ $labels.site }} (gateway {{ $labels.gateway }}, {{ $labels.namespace }}) is held by more than one pod: two remotes share one identity` | quote }}
+        {{- end }}
+        {{- if $controllerDown }}
+        {{- /* Only the leader sets the series to 1. A follower exports 0 or
+        nothing, so a lone follower and no pod at all both fire. */}}
+        - alert: DialinControllerDown
+          expr: absent(leader_election_master_status{job="{{ include "cloud-dialin.fullname" . }}-metrics", namespace="{{ .Release.Namespace }}"} == 1)
+          for: {{ $alerts.controllerDown.for }}
+          labels:
+            severity: {{ $alerts.controllerDown.severity }}
+          annotations:
+            summary: {{ `No cloud-dialin controller in {{ $labels.namespace }} is the leader: the site status, the site series, and the site alerts stop` | quote }}
         {{- end }}
     {{- end }}
 {{- end }}

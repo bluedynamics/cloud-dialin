@@ -91,7 +91,8 @@
                 "siteDown": {"$ref": "#/definitions/alert"},
                 "siteNotZoneRedundant": {"$ref": "#/definitions/alert"},
                 "gatewayServerGone": {"$ref": "#/definitions/alert"},
-                "duplicateIdentity": {"$ref": "#/definitions/alert"}
+                "duplicateIdentity": {"$ref": "#/definitions/alert"},
+                "controllerDown": {"$ref": "#/definitions/alert"}
               }
             }
           }
