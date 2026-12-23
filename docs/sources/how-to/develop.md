@@ -111,12 +111,13 @@ To run images you built, set the chart's `image` values.
 Build the images, load them into your kind cluster, and install the chart with their tags:
 
 ```shell
-make docker-build docker-build-gateway
-kind load docker-image ghcr.io/bluedynamics/cloud-dialin-controller:dev ghcr.io/bluedynamics/cloud-dialin-gateway:dev --name cloud-dialin-kindnet
-helm upgrade --install cloud-dialin charts/cloud-dialin --namespace cloud-dialin-system --create-namespace --set image.controller.tag=dev --set image.gateway.tag=dev
+make docker-build docker-build-gateway kind helm
+bin/kind load docker-image ghcr.io/bluedynamics/cloud-dialin-controller:dev ghcr.io/bluedynamics/cloud-dialin-gateway:dev --name cloud-dialin-kindnet
+bin/helm upgrade --install cloud-dialin charts/cloud-dialin --namespace cloud-dialin-system --create-namespace --set image.controller.tag=dev --set image.gateway.tag=dev
 ```
 
 The two builds tag the images `dev`.
+`make kind helm` downloads kind and Helm into `bin/`.
 Replace `cloud-dialin-kindnet` with the name of your kind cluster.
 Without the load step, the pods cannot pull the `dev` images and stay in `ImagePullBackOff`.
 On a cluster outside kind, push the images to a registry that the cluster can pull from.
