@@ -297,9 +297,21 @@ docs: $(DOCS_VENV)/.installed docs-mermaid ## Build the HTML documentation into 
 docs-linkcheck: $(DOCS_VENV)/.installed docs-mermaid ## Check the links of the documentation.
 	"$(DOCS_VENV)/bin/sphinx-build" -W --keep-going -b linkcheck docs/sources docs/linkcheck
 
+# crd-ref-docs builds the anchor of a Kubernetes type from the type's name and
+# cannot be given another one. The API reference names the anchor of
+# NetworkPolicyPeer differently and has none for the string types Duration,
+# Protocol and ServiceType, so those link their Go documentation.
+K8S_API_REF = https://kubernetes\.io/docs/reference/generated/kubernetes-api/v[0-9.]+/
 .PHONY: docs-api
 docs-api: crd-ref-docs ## Generate the API reference page from the Go types.
 	"$(CRD_REF_DOCS)" --source-path=./api --config=docs/crd-ref-docs/config.yaml --templates-dir=docs/crd-ref-docs/templates/markdown --renderer=markdown --output-path=docs/sources/reference/api.md
+	sed -E \
+		-e 's|($(K8S_API_REF)#networkpolicypeer-v1-networking)\)|\1-k8s-io)|g' \
+		-e 's|$(K8S_API_REF)#duration-v1-meta\)|https://pkg.go.dev/k8s.io/apimachinery/pkg/apis/meta/v1#Duration)|g' \
+		-e 's|$(K8S_API_REF)#protocol-v1-core\)|https://pkg.go.dev/k8s.io/api/core/v1#Protocol)|g' \
+		-e 's|$(K8S_API_REF)#servicetype-v1-core\)|https://pkg.go.dev/k8s.io/api/core/v1#ServiceType)|g' \
+		docs/sources/reference/api.md > docs/sources/reference/api.md.tmp
+	mv docs/sources/reference/api.md.tmp docs/sources/reference/api.md
 
 .PHONY: docs-lint
 docs-lint: vale ## Lint the documentation prose with Vale; any output fails.

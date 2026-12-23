@@ -67,7 +67,7 @@ _Appears in:_
 | `service` _[GatewayService](#gatewayservice)_ | service is the UDP Service remote sites dial. | \{  \} | Optional: \{\} <br /> |
 | `privateKeySecretRef` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#localobjectreference-v1-core)_ | privateKeySecretRef names the Secret whose key "privateKey" holds the<br />gateway's WireGuard private key, base64 like `wg genkey`. The<br />controller generates the key when it is absent. |  | Optional: \{\} <br /> |
 | `forwardPortRange` _[PortRange](#portrange)_ | forwardPortRange is the range of the gateway pods' internal listener<br />ports, one per site port. It must not contain 8080 or 9090, the pods'<br />own ports. | \{  \} | Optional: \{\} <br /> |
-| `peerIdleTimeout` _[Duration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#duration-v1-meta)_ | peerIdleTimeout is how long a gateway pod holds a peer that sends<br />nothing, a positive duration such as 45s. | 45s | Pattern: `^([0-9]+(\.[0-9]+)?(ns\|us\|µs\|ms\|s\|m\|h))+$` <br />Type: string <br />Optional: \{\} <br /> |
+| `peerIdleTimeout` _[Duration](https://pkg.go.dev/k8s.io/apimachinery/pkg/apis/meta/v1#Duration)_ | peerIdleTimeout is how long a gateway pod holds a peer that sends<br />nothing, a positive duration such as 45s. | 45s | Pattern: `^([0-9]+(\.[0-9]+)?(ns\|us\|µs\|ms\|s\|m\|h))+$` <br />Type: string <br />Optional: \{\} <br /> |
 | `probe` _[ProbeSpec](#probespec)_ | probe configures the gateway pods' probes of the sites' ports. | \{  \} | Optional: \{\} <br /> |
 | `memberLease` _[MemberLeaseSpec](#memberleasespec)_ | memberLease configures the Lease each gateway pod renews while it is<br />alive. | \{  \} | Optional: \{\} <br /> |
 | `networkPolicy` _[GatewayNetworkPolicy](#gatewaynetworkpolicy)_ | networkPolicy configures the NetworkPolicies of the gateway pods. | \{  \} | Optional: \{\} <br /> |
@@ -136,7 +136,7 @@ _Appears in:_
 | `gatewayRef` _[GatewayReference](#gatewayreference)_ | gatewayRef names the gateway, in the site's namespace, the peers dial. |  | Required: \{\} <br /> |
 | `peers` _[SitePeer](#sitepeer) array_ | peers are the WireGuard identities of the site, 1 to 16, each with<br />its own key and address. |  | MaxItems: 16 <br />MinItems: 1 <br />Required: \{\} <br /> |
 | `ports` _[SitePort](#siteport) array_ | ports are the ports of the site's Service, 1 to 32, each with its own<br />name and Service port. |  | MaxItems: 32 <br />MinItems: 1 <br />Required: \{\} <br /> |
-| `allowedFrom` _[NetworkPolicyPeer](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#networkpolicypeer-v1-networking) array_ | allowedFrom are the NetworkPolicy peers allowed to connect to the<br />site's ports, 1 to 32 when present. Absent allows the pods in the<br />gateway's namespace. |  | MaxItems: 32 <br />MinItems: 1 <br />Optional: \{\} <br /> |
+| `allowedFrom` _[NetworkPolicyPeer](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#networkpolicypeer-v1-networking-k8s-io) array_ | allowedFrom are the NetworkPolicy peers allowed to connect to the<br />site's ports, 1 to 32 when present. Absent allows the pods in the<br />gateway's namespace. |  | MaxItems: 32 <br />MinItems: 1 <br />Optional: \{\} <br /> |
 | `service` _[SiteService](#siteservice)_ | service configures the site's Service. | \{  \} | Optional: \{\} <br /> |
 | `maxConnections` _integer_ | maxConnections is the limit of the site's open connections in one<br />gateway pod. | 200 | Minimum: 1 <br />Optional: \{\} <br /> |
 
@@ -217,7 +217,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `enabled` _boolean_ | enabled makes the controller create the NetworkPolicies. | true | Optional: \{\} <br /> |
-| `metricsFrom` _[NetworkPolicyPeer](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#networkpolicypeer-v1-networking) array_ | metricsFrom are the peers allowed to scrape the gateway pods' metrics.<br />Empty allows every namespace. |  | Optional: \{\} <br /> |
+| `metricsFrom` _[NetworkPolicyPeer](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#networkpolicypeer-v1-networking-k8s-io) array_ | metricsFrom are the peers allowed to scrape the gateway pods' metrics.<br />Empty allows every namespace. |  | Optional: \{\} <br /> |
 
 
 (api-gatewaypodtemplate)=
@@ -270,7 +270,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `type` _[ServiceType](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#servicetype-v1-core)_ | type of the Service, NodePort or LoadBalancer. It is immutable. To<br />change the type, delete the gateway and create it again. A generated<br />key is then new, unless its Secret is restored from a backup before<br />the create; a key from privateKeySecretRef stays. | NodePort | Enum: [NodePort LoadBalancer] <br />Optional: \{\} <br /> |
+| `type` _[ServiceType](https://pkg.go.dev/k8s.io/api/core/v1#ServiceType)_ | type of the Service, NodePort or LoadBalancer. It is immutable. To<br />change the type, delete the gateway and create it again. A generated<br />key is then new, unless its Secret is restored from a backup before<br />the create; a key from privateKeySecretRef stays. | NodePort | Enum: [NodePort LoadBalancer] <br />Optional: \{\} <br /> |
 | `nodePort` _integer_ | nodePort of the Service's WireGuard port. | 31820 | Maximum: 65535 <br />Minimum: 1 <br />Optional: \{\} <br /> |
 | `annotations` _object (keys:string, values:string)_ | annotations of the Service. |  | Optional: \{\} <br /> |
 
@@ -290,8 +290,8 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `duration` _[Duration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#duration-v1-meta)_ | duration of the Lease. | 10s | Pattern: `^([0-9]+(\.[0-9]+)?(ns\|us\|µs\|ms\|s\|m\|h))+$` <br />Type: string <br />Optional: \{\} <br /> |
-| `renewInterval` _[Duration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#duration-v1-meta)_ | renewInterval is how often the pod renews the Lease: at least 1s and<br />at most a third of the duration. | 2s | Pattern: `^([0-9]+(\.[0-9]+)?(ns\|us\|µs\|ms\|s\|m\|h))+$` <br />Type: string <br />Optional: \{\} <br /> |
+| `duration` _[Duration](https://pkg.go.dev/k8s.io/apimachinery/pkg/apis/meta/v1#Duration)_ | duration of the Lease. | 10s | Pattern: `^([0-9]+(\.[0-9]+)?(ns\|us\|µs\|ms\|s\|m\|h))+$` <br />Type: string <br />Optional: \{\} <br /> |
+| `renewInterval` _[Duration](https://pkg.go.dev/k8s.io/apimachinery/pkg/apis/meta/v1#Duration)_ | renewInterval is how often the pod renews the Lease: at least 1s and<br />at most a third of the duration. | 2s | Pattern: `^([0-9]+(\.[0-9]+)?(ns\|us\|µs\|ms\|s\|m\|h))+$` <br />Type: string <br />Optional: \{\} <br /> |
 
 
 (api-portrange)=
@@ -327,8 +327,8 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `interval` _[Duration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#duration-v1-meta)_ | interval between two probes of a port, at least 1s. | 5s | Pattern: `^([0-9]+(\.[0-9]+)?(ns\|us\|µs\|ms\|s\|m\|h))+$` <br />Type: string <br />Optional: \{\} <br /> |
-| `timeout` _[Duration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#duration-v1-meta)_ | timeout of one probe. | 2s | Pattern: `^([0-9]+(\.[0-9]+)?(ns\|us\|µs\|ms\|s\|m\|h))+$` <br />Type: string <br />Optional: \{\} <br /> |
+| `interval` _[Duration](https://pkg.go.dev/k8s.io/apimachinery/pkg/apis/meta/v1#Duration)_ | interval between two probes of a port, at least 1s. | 5s | Pattern: `^([0-9]+(\.[0-9]+)?(ns\|us\|µs\|ms\|s\|m\|h))+$` <br />Type: string <br />Optional: \{\} <br /> |
+| `timeout` _[Duration](https://pkg.go.dev/k8s.io/apimachinery/pkg/apis/meta/v1#Duration)_ | timeout of one probe. | 2s | Pattern: `^([0-9]+(\.[0-9]+)?(ns\|us\|µs\|ms\|s\|m\|h))+$` <br />Type: string <br />Optional: \{\} <br /> |
 | `failureThreshold` _integer_ | failureThreshold is the number of failed probes in a row after which<br />a port counts as unreachable. | 2 | Minimum: 1 <br />Optional: \{\} <br /> |
 
 
@@ -389,7 +389,7 @@ _Appears in:_
 | `name` _string_ | name of the Service port: at most 15 lower case letters, digits and<br />'-', with at least one letter, no "--", and neither starting nor<br />ending with '-'. |  | MaxLength: 15 <br />Pattern: `^[a-z0-9]([a-z0-9-]*[a-z0-9])?$` <br />Required: \{\} <br /> |
 | `port` _integer_ | port of the Service. Sites may use the same port. |  | Maximum: 65535 <br />Minimum: 1 <br />Required: \{\} <br /> |
 | `targetPort` _integer_ | targetPort is the port on the remote peers. |  | Maximum: 65535 <br />Minimum: 1 <br />Required: \{\} <br /> |
-| `protocol` _[Protocol](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.37/#protocol-v1-core)_ | protocol of the port; only TCP. | TCP | Enum: [TCP] <br />Optional: \{\} <br /> |
+| `protocol` _[Protocol](https://pkg.go.dev/k8s.io/api/core/v1#Protocol)_ | protocol of the port; only TCP. | TCP | Enum: [TCP] <br />Optional: \{\} <br /> |
 
 
 (api-siteportstatus)=
