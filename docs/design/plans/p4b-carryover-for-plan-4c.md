@@ -47,10 +47,6 @@ These findings are not documentation; each is a change to the chart, the workflo
   That misleads for an offline site.
 - **The metrics of the controller exist only on the leader.**
   A scrape of the `ServiceMonitor` sees one pod's series; the page says so, and an alert on `absent()` (finding 61) must take it into account.
-- **"Delete the gateway and create it again" loses a generated key** (candidate for the maintainer).
-  The CEL immutability messages of `tunnelAddress` and `service.type` and the API descriptions give that advice.
-  A gateway created again generates a new key at once, unless its `<gateway>-key` is restored before the create, as `how-to/back-up-the-gateway-key.md#back-up-the-gateway-key-restore-recreated` shows.
-  The messages could name that order or link the guide.
 - **Four links of the API reference land at the top of the Kubernetes API reference.**
   The anchors `duration-v1-meta`, `networkpolicypeer-v1-networking`, `protocol-v1-core` and `servicetype-v1-core` do not exist on that page (see "The gates" in the [plan 4b results](../milestones/2026-12-m4b-docs.md#the-gates)).
   The link check skips them.

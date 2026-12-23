@@ -55,7 +55,7 @@ For the steps to back up, restore, and recover a key, see {ref}`back-up-the-gate
 | `SecretNotFound` | False | The Secret that `privateKeySecretRef` names does not exist. | Create the Secret. |
 | `InvalidKey` | False | The Secret lacks the key entry, or the entry is not a valid WireGuard private key. | Correct the Secret. |
 | `GeneratedKeyMissing` | False | The controller generated a key into `<gateway>-key`, and the Secret no longer exists. The controller creates nothing. | Restore the Secret from a backup, or delete the gateway and create it again. |
-| `SecretNotOwned` | False | Another object controls `<gateway>-key`. The gateway does not use the Secret. | With a `status.publicKey`, restore the Secret from a backup once the garbage collector has deleted it. Without one, delete the gateway, and restore the backup before you create the gateway again. |
+| `SecretNotOwned` | False | Another object controls `<gateway>-key`. The gateway does not use the Secret. | With a `status.publicKey`, wait until the garbage collector deletes the Secret, or delete it yourself while its owner exists, and restore it from a backup. Without one, delete the gateway, and restore the backup before you create the gateway again. |
 | `GeneratedKeyChanged` | False | `<gateway>-key` holds a key whose public key differs from `status.publicKey`. The controller neither uses nor adopts it. | Restore the right key from a backup, or delete the gateway and create it again. |
 
 Creating the gateway again gives it a new key, unless you restore its Secret first.
