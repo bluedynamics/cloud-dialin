@@ -369,6 +369,42 @@ func (h *harness) releasedTotal(t *testing.T, pod *corev1.Pod, r *remote) float6
 	return v
 }
 
+// peerCounter returns the sum of metric's samples for the peer of site with
+// the tunnel address address over the live gateway pods, 0 while no pod has
+// any.
+//
+//nolint:unparam // the site is part of the peer's labels; every call site names it
+func (h *harness) peerCounter(t *testing.T, metric, site, address string) float64 {
+	t.Helper()
+	sum := 0.0
+	for _, pod := range h.livePods(t) {
+		text, err := h.metrics(t.Context(), pod)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, _ := metricSum(text, metric, map[string]string{"site": site, "peer": address})
+		sum += v
+	}
+	return sum
+}
+
+// podsHolding returns the nodes of the live gateway pods whose status shows
+// the peer with public key pub as held, sorted.
+func (h *harness) podsHolding(t *testing.T, pub wgdev.Key) []string {
+	t.Helper()
+	var nodes []string
+	for _, pod := range h.livePods(t) {
+		st, err := h.status(t.Context(), pod)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p, ok := findPeer(st, pub); ok && p.Held {
+			nodes = append(nodes, pod.Spec.NodeName)
+		}
+	}
+	return nodes
+}
+
 // metricSum returns the sum of the samples of name in the Prometheus text
 // format whose labels include want, and whether there was any.
 func metricSum(text, name string, want map[string]string) (float64, bool) {

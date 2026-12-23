@@ -93,6 +93,11 @@ Set `CNI=cilium` on each of the three commands to use Cilium instead of the defa
 The name of the cluster is `cloud-dialin-<CNI>`.
 To run a part of the tests, use one of `test-restart`, `test-dataplane`, `test-controller`, `test-slices`, or `test-zones`.
 
+`make test-stickiness` measures how a tunnel settles after its remote moves to another gateway server.
+It prints its results in lines that start with `measure:`.
+`make test-e2e` does not include this measurement.
+Run it on demand.
+
 (develop-deploy)=
 ## Deploy to a cluster
 
