@@ -87,12 +87,15 @@ func (h *harness) waitPodReady(t *testing.T, pod *corev1.Pod, timeout time.Durat
 	}
 }
 
-// siteSliceSelector selects the site's EndpointSlice of node by its labels:
-// a slice is named by the start of the pod that wrote it (C45), so the name
-// changes with every start.
-func siteSliceSelector(node string) string {
+// siteSliceSelector selects the site's EndpointSlice of node by its labels.
+func siteSliceSelector(node string) string { return sliceSelector(siteName, node) }
+
+// sliceSelector selects site's EndpointSlice of node by its labels: a slice
+// is named by the start of the pod that wrote it (C45), so the name changes
+// with every start.
+func sliceSelector(site, node string) string {
 	return labels.Set{
-		discoveryv1.LabelServiceName: siteName,
+		discoveryv1.LabelServiceName: site,
 		epslices.LabelNode:           epslices.LabelValue(node),
 	}.String()
 }
@@ -104,10 +107,22 @@ func sliceReady(s *discoveryv1.EndpointSlice) bool {
 		*s.Endpoints[0].Conditions.Ready
 }
 
-// waitSlice polls the site's slice of node every interval until cond holds
+// sliceNotReady holds while the slice is absent or its endpoint is not
+// ready: either way the Service sends no call to its pod.
+//
+//nolint:unused // a shared check that no test of this package uses yet
+func sliceNotReady(s *discoveryv1.EndpointSlice) bool { return !sliceReady(s) }
+
+// waitSlice is waitSiteSlice for the site.
+func (h *harness) waitSlice(ctx context.Context, node string, interval, timeout time.Duration, what string,
+	cond func(*discoveryv1.EndpointSlice) bool) (time.Time, string, error) {
+	return h.waitSiteSlice(ctx, siteName, node, interval, timeout, what, cond)
+}
+
+// waitSiteSlice polls site's slice of node every interval until cond holds
 // for it, nil while it does not exist, and returns when cond was seen to
 // hold, with the name of the slice last seen. After timeout it returns an error.
-func (h *harness) waitSlice(ctx context.Context, node string, interval, timeout time.Duration, what string,
+func (h *harness) waitSiteSlice(ctx context.Context, site, node string, interval, timeout time.Duration, what string,
 	cond func(*discoveryv1.EndpointSlice) bool) (time.Time, string, error) {
 	var (
 		seen    time.Time
@@ -117,7 +132,7 @@ func (h *harness) waitSlice(ctx context.Context, node string, interval, timeout 
 	)
 	err := wait.PollUntilContextTimeout(ctx, interval, timeout, true, func(ctx context.Context) (bool, error) {
 		list, err := h.cs.DiscoveryV1().EndpointSlices(namespace).List(ctx,
-			metav1.ListOptions{LabelSelector: siteSliceSelector(node)})
+			metav1.ListOptions{LabelSelector: sliceSelector(site, node)})
 		if err != nil {
 			lastErr = err
 			return false, nil
@@ -140,8 +155,8 @@ func (h *harness) waitSlice(ctx context.Context, node string, interval, timeout 
 		return true, nil
 	})
 	if err != nil {
-		return time.Time{}, "", fmt.Errorf("slice of %s (%q) not %s within %s: %w (last %+v, last error %v)",
-			node, name, what, timeout, err, last, lastErr)
+		return time.Time{}, "", fmt.Errorf("slice of %s for %s (%q) not %s within %s: %w (last %+v, last error %v)",
+			node, site, name, what, timeout, err, last, lastErr)
 	}
 	return seen, name, nil
 }

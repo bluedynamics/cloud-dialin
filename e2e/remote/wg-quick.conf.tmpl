@@ -1,0 +1,12 @@
+[Interface]
+PrivateKey = {{.PrivateKey}}
+Address = {{.Address}}/32
+Table = off
+PostUp = ip rule add from {{.Address}} table {{.Table}}; ip route add {{.GatewayAddress}}/32 dev %i table {{.Table}}
+PreDown = ip rule del from {{.Address}} table {{.Table}}
+
+[Peer]
+PublicKey = {{.GatewayPublicKey}}
+Endpoint = {{.Endpoint}}
+AllowedIPs = {{.GatewayAddress}}/32
+PersistentKeepalive = {{.Keepalive}}

@@ -94,8 +94,6 @@ func peerState(site, address, state string) statusCheck {
 
 // peerOn is the check that site's status shows its peer with address on
 // node, the gateway server that holds it or held it last.
-//
-//nolint:unused // a shared check that no test of this package uses yet
 func peerOn(site, address, node string) statusCheck {
 	is := func(s *v1alpha1.DialinSite, _ *v1alpha1.DialinGateway) bool {
 		i := slices.IndexFunc(s.Status.Peers, func(p v1alpha1.SitePeerStatus) bool { return p.Address == address })

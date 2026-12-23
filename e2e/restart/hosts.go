@@ -1,0 +1,202 @@
+//go:build restart
+
+/*
+Copyright 2026.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package restart
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"text/template"
+	"time"
+
+	"k8s.io/apimachinery/pkg/util/wait"
+
+	"github.com/bluedynamics/cloud-dialin/api/v1alpha1"
+	"github.com/bluedynamics/cloud-dialin/internal/wgdev"
+)
+
+// wgQuickTemplate is the wg-quick configuration of one interface of a remote
+// host, as the how-to shows it (C75); go test runs in the package directory.
+const wgQuickTemplate = "../remote/wg-quick.conf.tmpl"
+
+// wgQuickConfig fills wgQuickTemplate.
+type wgQuickConfig struct {
+	PrivateKey       string // the interface's key, base64
+	Address          string // the interface's tunnel address, without a prefix length
+	Table            string // the routing table of the replies from Address
+	GatewayPublicKey string
+	Endpoint         string // the gateway server's address and port the interface dials
+	GatewayAddress   string // the gateway's tunnel address, without a prefix length
+	Keepalive        string
+}
+
+// iface is one WireGuard interface of a remote host: its own key, tunnel
+// address and routing table, and a peer that dials the NodePort of node.
+type iface struct {
+	name, node, address, table string
+	key                        wgdev.PrivateKey
+	pub                        wgdev.Key
+}
+
+func newIface(t *testing.T, name, node, address, table string) *iface {
+	t.Helper()
+	key := generateKey(t)
+	return &iface{name: name, node: node, address: address, table: table, key: key, pub: key.PublicKey()}
+}
+
+// host is a NAT'd remote host with several WireGuard interfaces, a docker
+// container on network kind that runs the remote image in its wg-quick mode.
+// Each interface serves "<body> <interface>" on its address, port 8080; one
+// server on the wildcard address serves body on port 8081 (C76).
+type host struct {
+	name, body string // the container's name and the body of its servers
+	ifaces     []*iface
+}
+
+func newHost(name, body string, ifaces ...*iface) *host {
+	return &host{name: name, body: body, ifaces: ifaces}
+}
+
+// ifaceBody is the body of the server on i's address, port 8080.
+func (h *host) ifaceBody(i *iface) string { return h.body + " " + i.name }
+
+// sitePeers returns a site's peers for the host's interfaces.
+func (h *host) sitePeers() []v1alpha1.SitePeer {
+	peers := make([]v1alpha1.SitePeer, 0, len(h.ifaces))
+	for _, i := range h.ifaces {
+		peers = append(peers, v1alpha1.SitePeer{PublicKey: i.pub.String(), Address: i.address})
+	}
+	return peers
+}
+
+// addHostSite creates the site with the peers of hosts and the harness's
+// ports, waits until the controller has accepted it, starts the hosts, and
+// waits up to 60 s until the site's status shows every peer connected on its
+// interface's node.
+func (h *harness) addHostSite(t *testing.T, site string, hosts ...*host) {
+	t.Helper()
+	var (
+		peers  []v1alpha1.SitePeer
+		checks []statusCheck
+	)
+	for _, ho := range hosts {
+		peers = append(peers, ho.sitePeers()...)
+		for _, i := range ho.ifaces {
+			checks = append(checks, peerState(site, i.address, v1alpha1.PeerConnected), peerOn(site, i.address, i.node))
+		}
+	}
+	h.create(t, newSite(site, peers, sitePorts))
+	ports := h.waitSiteAccepted(t, site, sitePorts)
+	for _, ho := range hosts {
+		h.startHost(t, ho)
+	}
+	started := time.Now()
+	if _, err := h.waitStatus(t.Context(), started, 60*time.Second, checks...); err != nil {
+		for _, ho := range hosts {
+			logHost(t.Context(), t, ho)
+		}
+		h.dumpDiagnostics(t)
+		t.Fatalf("site %s: %v", site, err)
+	}
+	t.Logf("setup: site %s, gateway ports %v, every peer connected on its node %.1fs after the hosts started",
+		site, ports, time.Since(started).Seconds())
+}
+
+// startHost starts the remote host ho on docker network kind, each of its
+// interfaces dialling the NodePort of the interface's node, and removes it
+// when the test ends. The interfaces' configurations are wgQuickTemplate
+// rendered into a directory that the container mounts at /etc/wireguard,
+// where wg-quick finds them by the interface's name.
+func (h *harness) startHost(t *testing.T, ho *host) {
+	t.Helper()
+	ctx := t.Context()
+	// A leftover host is from an earlier run.
+	_, _ = docker(ctx, "rm", "-f", ho.name)
+	// The cleanups run last in, first out: the container goes before the
+	// directory it mounts.
+	dir := t.TempDir()
+	t.Cleanup(func() {
+		// t.Context() has ended by now.
+		if out, err := docker(context.Background(), "rm", "-f", ho.name); err != nil {
+			t.Logf("remove host %s: %v: %s", ho.name, err, out)
+		}
+	})
+	tmpl, err := template.ParseFiles(wgQuickTemplate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dials := make([]string, 0, len(ho.ifaces))
+	for _, i := range ho.ifaces {
+		endpoint := netip.AddrPortFrom(h.nodeIP(t, i.node), nodePort).String()
+		var conf bytes.Buffer
+		err := tmpl.Execute(&conf, wgQuickConfig{
+			PrivateKey:       i.key.Base64(),
+			Address:          i.address,
+			Table:            i.table,
+			GatewayPublicKey: h.gatewayPub.String(),
+			Endpoint:         endpoint,
+			GatewayAddress:   gatewayTunnelAddress,
+			Keepalive:        remoteKeepalive,
+		})
+		if err != nil {
+			t.Fatalf("render %s for %s of host %s: %v", wgQuickTemplate, i.name, ho.name, err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, i.name+".conf"), conf.Bytes(), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		dials = append(dials, fmt.Sprintf("%s (%s) dials %s", i.name, i.address, endpoint))
+	}
+	out, err := docker(ctx, "run", "-d", "--name", ho.name, "--privileged", "--network", "kind",
+		"-v", dir+":/etc/wireguard:ro",
+		"-e", "SITE_BODY="+ho.body,
+		"-e", "PATH_MTU="+remotePathMTU,
+		h.remoteImage)
+	if err != nil {
+		t.Fatalf("start host %s: %v: %s", ho.name, err, out)
+	}
+	err = wait.PollUntilContextTimeout(ctx, time.Second, 30*time.Second, true, func(ctx context.Context) (bool, error) {
+		_, err := docker(ctx, "exec", ho.name, "test", "-f", "/tmp/ready")
+		return err == nil, nil
+	})
+	if err != nil {
+		logs, _ := docker(ctx, "logs", ho.name)
+		t.Fatalf("host %s not ready within 30 s: %v\n%s", ho.name, err, logs)
+	}
+	out, err = docker(ctx, "inspect", "-f", "{{.NetworkSettings.Networks.kind.IPAddress}}", ho.name)
+	if err != nil {
+		t.Fatalf("inspect host %s: %v: %s", ho.name, err, out)
+	}
+	t.Logf("setup: host %s at %s: %s", ho.name, strings.TrimSpace(string(out)), strings.Join(dials, ", "))
+}
+
+// logHost logs the host's view of its tunnels and its policy routing: wg
+// show, the rules and the routes of every table in netns site. It is best
+// effort.
+func logHost(ctx context.Context, t *testing.T, ho *host) {
+	t.Helper()
+	for _, command := range [][]string{{"wg", "show"}, {"ip", "rule"}, {"ip", "route", "show", "table", "all"}} {
+		out, err := siteExec(ctx, ho.name, command...)
+		logSection(t, fmt.Sprintf("host %s: %s (netns site)", ho.name, strings.Join(command, " ")), string(out), err)
+	}
+}
