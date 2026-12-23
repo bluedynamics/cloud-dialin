@@ -18,11 +18,16 @@ limitations under the License.
 
 // Package restart tests the gateway in a kind cluster: how fast a restarted
 // gateway pod gets the tunnel of a NAT'd remote back (make test-restart), how
-// callers reach the remotes' site through it (make test-dataplane), and how
-// the controller follows site changes, limits the callers and reports the
-// tunnels (make test-controller). The tests set the gateway up through the
-// API: the controller, deployed by make e2e-deploy, renders its pods and
-// objects.
+// callers reach the remotes' site through it (make test-dataplane), how the
+// controller follows site changes, limits the callers and reports the
+// tunnels (make test-controller), how a pod's EndpointSlice follows a
+// restart of its container (make test-slices), and how sites get through a
+// zone outage, a rollout and a dead remote host (make test-zones). Two
+// measurements run on demand: how a tunnel settles after its remote moved or
+// lost packets (make test-stickiness), and the controller's memory at the
+// capacity target (make test-controller-memory). The tests set the gateway
+// up through the API: the controller, deployed by make e2e-deploy, renders
+// its pods and objects.
 package restart
 
 import (

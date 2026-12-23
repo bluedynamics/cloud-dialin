@@ -36,10 +36,6 @@ import (
 	"github.com/bluedynamics/cloud-dialin/internal/epslices"
 )
 
-// otherSiteURL is the site other's first port, as callers in the cluster
-// reach it.
-const otherSiteURL = "http://" + otherSiteName + "/"
-
 // rolloutProbeInterval is the probe interval the rollout tests set instead
 // of the setup's 3 s (probeInterval), a change that rolls the DaemonSet (C74).
 const rolloutProbeInterval = 4 * time.Second
@@ -58,7 +54,7 @@ func TestRolloutLosesNoCall(t *testing.T) {
 	h.waitSiteSlices(t)
 	before := h.gatewayPodUIDs(t)
 	acme := h.startCallsTo(t, siteURL)
-	other := h.startCallsTo(t, otherSiteURL)
+	other := h.startCallsTo(t, otherURL)
 	stopLog := h.startRolloutLog(t)
 
 	changedAt := time.Now()

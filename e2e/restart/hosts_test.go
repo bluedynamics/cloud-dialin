@@ -81,10 +81,10 @@ func TestTwoInterfacesSurviveAZone(t *testing.T) {
 	logStatusTimes(t, "two interfaces", redundantAt, []statusCheck{redundant}, first)
 	require.NoError(t, err)
 
-	http := h.startCallsTo(t, dualURL)
+	calls := h.startCallsTo(t, dualURL)
 	alt := h.startCallsTo(t, dualAltURL) // Review Focus 1
 	sleep(t, 20*time.Second)
-	ok, failed, bodies := http()
+	ok, failed, bodies := calls()
 	okAlt, failedAlt, bodiesAlt := alt()
 	t.Logf("two interfaces: port 80: %d ok, %d failed, by body %v; port 81: %d ok, %d failed, by body %v",
 		ok, failed, bodies, okAlt, failedAlt, bodiesAlt)

@@ -81,12 +81,12 @@ func newHost(name, body string, ifaces ...*iface) *host {
 }
 
 // ifaceBody is the body of the server on i's address, port 8080.
-func (h *host) ifaceBody(i *iface) string { return h.body + " " + i.name }
+func (ho *host) ifaceBody(i *iface) string { return ho.body + " " + i.name }
 
 // sitePeers returns a site's peers for the host's interfaces.
-func (h *host) sitePeers() []v1alpha1.SitePeer {
-	peers := make([]v1alpha1.SitePeer, 0, len(h.ifaces))
-	for _, i := range h.ifaces {
+func (ho *host) sitePeers() []v1alpha1.SitePeer {
+	peers := make([]v1alpha1.SitePeer, 0, len(ho.ifaces))
+	for _, i := range ho.ifaces {
 		peers = append(peers, v1alpha1.SitePeer{PublicKey: i.pub.String(), Address: i.address})
 	}
 	return peers

@@ -323,8 +323,8 @@ func (h *harness) pauseNodes(t *testing.T, nodes ...string) time.Time {
 	})
 	for _, node := range nodes {
 		if out, err := docker(t.Context(), "pause", node); err != nil {
-			// The diagnostics read the pods' logs and status, so the nodes
-			// paused so far are unpaused first.
+			// The diagnostics read the pods' logs and status, so the nodes are
+			// unpaused first; unpauseNode skips a node that is not paused.
 			for _, paused := range nodes {
 				if err := unpauseNode(context.Background(), paused); err != nil {
 					t.Logf("%v", err)
