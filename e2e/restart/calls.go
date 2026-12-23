@@ -94,6 +94,8 @@ func (h *harness) call(ctx context.Context, url string) (string, error) {
 }
 
 // callsSettle is callsSettleIn with the one body want.
+//
+//nolint:unparam // n is part of the settle's bound (C73); every call site states it
 func (h *harness) callsSettle(ctx context.Context, url, want string, n int,
 	deadline time.Time) (time.Time, []string, error) {
 	return h.callsSettleIn(ctx, url, []string{want}, n, deadline)

@@ -109,8 +109,6 @@ func sliceReady(s *discoveryv1.EndpointSlice) bool {
 
 // sliceNotReady holds while the slice is absent or its endpoint is not
 // ready: either way the Service sends no call to its pod.
-//
-//nolint:unused // a shared check that no test of this package uses yet
 func sliceNotReady(s *discoveryv1.EndpointSlice) bool { return !sliceReady(s) }
 
 // waitSlice is waitSiteSlice for the site.

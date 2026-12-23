@@ -200,3 +200,13 @@ func logHost(ctx context.Context, t *testing.T, ho *host) {
 		logSection(t, fmt.Sprintf("host %s: %s (netns site)", ho.name, strings.Join(command, " ")), string(out), err)
 	}
 }
+
+// killContainer kills the container name with docker kill, which simulates a
+// dead host (C77): a paused container's kernel would keep its tunnels alive
+// (K27). The container stays until the cleanup of startHost removes it.
+func killContainer(t *testing.T, name string) {
+	t.Helper()
+	if out, err := docker(t.Context(), "kill", name); err != nil {
+		t.Fatalf("docker kill %s: %v: %s", name, err, out)
+	}
+}
