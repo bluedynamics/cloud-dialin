@@ -34,8 +34,6 @@ These findings are not documentation; each is a change to the chart, the workflo
     `charts/cloud-dialin/values.yaml`.
 60. **The ServiceMonitor's `bearerTokenFile` is deprecated** in the Prometheus Operator; use an authorization secret reference.
     `charts/cloud-dialin/templates/servicemonitor.yaml`.
-61. **No alert covers the controller itself being down**: an `absent()` rule on the controller's own series.
-    `charts/cloud-dialin/templates/prometheusrule.yaml`.
 
 ## Found while writing the documentation
 
@@ -43,8 +41,6 @@ These findings are not documentation; each is a change to the chart, the workflo
   After `helm upgrade --install` and the rollout, the first `DialinGateway` apply failed, although the readiness check includes the webhook's started check (`cmd/controller/main.go`).
   An EndpointSlice propagation lag is the likely cause.
   The tutorial retries; the install guide gives no hint.
-- **The metrics of the controller exist only on the leader.**
-  A scrape of the `ServiceMonitor` sees one pod's series; the page says so, and an alert on `absent()` (finding 61) must take it into account.
 - **Four links of the API reference land at the top of the Kubernetes API reference.**
   The anchors `duration-v1-meta`, `networkpolicypeer-v1-networking`, `protocol-v1-core` and `servicetype-v1-core` do not exist on that page (see "The gates" in the [plan 4b results](../milestones/2026-12-m4b-docs.md#the-gates)).
   The link check skips them.

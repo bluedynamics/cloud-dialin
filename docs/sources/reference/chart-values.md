@@ -88,7 +88,7 @@ The custom resources of the Prometheus Operator and a Grafana sidecar belong to 
 | `monitoring.serviceMonitor.enabled` | boolean | `false` | Creates a `ServiceMonitor` for the controller's `dialin_site_*` series. It needs `metrics.enabled`. |
 | `monitoring.serviceMonitor.interval` | string | `30s` | Scrape interval. |
 | `monitoring.serviceMonitor.labels` | object | `{}` | Labels that your Prometheus uses to select monitors. |
-| `monitoring.prometheusRule.enabled` | boolean | `false` | Creates a `PrometheusRule` with the availability recording rules and four example alerts. |
+| `monitoring.prometheusRule.enabled` | boolean | `false` | Creates a `PrometheusRule` with the availability recording rules and five example alerts. |
 | `monitoring.prometheusRule.labels` | object | `{}` | Labels that your Prometheus uses to select rules. |
 | `monitoring.prometheusRule.alerts.siteDown.enabled` | boolean | `true` | Enables the alert `DialinSiteDown`. |
 | `monitoring.prometheusRule.alerts.siteDown.for` | string | `2m` | How long the condition must hold before the alert fires. |
@@ -102,6 +102,9 @@ The custom resources of the Prometheus Operator and a Grafana sidecar belong to 
 | `monitoring.prometheusRule.alerts.duplicateIdentity.enabled` | boolean | `true` | Enables the alert `DialinDuplicateIdentity`. |
 | `monitoring.prometheusRule.alerts.duplicateIdentity.for` | string | `5m` | How long the condition must hold before the alert fires. |
 | `monitoring.prometheusRule.alerts.duplicateIdentity.severity` | string | `warning` | The `severity` label of the alert. |
+| `monitoring.prometheusRule.alerts.controllerDown.enabled` | boolean | `true` | Enables the alert `DialinControllerDown`. |
+| `monitoring.prometheusRule.alerts.controllerDown.for` | string | `5m` | How long the condition must hold before the alert fires. |
+| `monitoring.prometheusRule.alerts.controllerDown.severity` | string | `critical` | The `severity` label of the alert. |
 | `monitoring.dashboards.enabled` | boolean | `false` | Creates two dashboards, one ConfigMap each, for the Grafana sidecar. |
 | `monitoring.dashboards.labels` | object | `{grafana_dashboard: "1"}` | Labels of the dashboard ConfigMaps. Helm merges them with the default. |
 | `monitoring.dashboards.annotations` | object | `{}` | Annotations of the dashboard ConfigMaps. |
@@ -123,6 +126,8 @@ The alert `siteDown` fires once per site and reason.
 A changed reason starts its `for` period again.
 The alert `siteNotZoneRedundant` fires for every site on a cluster with one zone.
 Disable it there.
+The alert `controllerDown` needs `monitoring.serviceMonitor.enabled` and `metrics.enabled`.
+Without them, the chart leaves it out.
 
 A Grafana sidecar that selects another label needs `grafana_dashboard: null` to drop the default label.
 The site dashboard shows each peer's server.

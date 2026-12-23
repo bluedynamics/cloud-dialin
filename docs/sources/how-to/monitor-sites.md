@@ -119,7 +119,7 @@ A change of leader then leaves one series for each site.
 (monitor-sites-alerts)=
 ## Alerts and availability records
 
-The chart creates one `PrometheusRule` with the availability records and four example alerts.
+The chart creates one `PrometheusRule` with the availability records and five example alerts.
 Enable it:
 
 ```yaml
@@ -140,6 +140,11 @@ The defaults are:
 | `DialinSiteNotZoneRedundant` | The connected peers of a site sit in fewer than two zones. | `15m` | `warning` |
 | `DialinGatewayServerGone` | A gateway server is dead. | `5m` | `warning` |
 | `DialinDuplicateIdentity` | More than one pod holds the same peer. | `5m` | `warning` |
+| `DialinControllerDown` | No controller pod is the leader. | `5m` | `critical` |
+
+```{versionadded} 0.1.1
+The alert `DialinControllerDown`.
+```
 
 `DialinSiteDown` fires once for each site and reason.
 When the reason changes, the alert starts its `for` again.
@@ -155,6 +160,11 @@ monitoring:
         enabled: false
 ```
 
+`DialinControllerDown` reads the series of the controller.
+The chart creates it only when you scrape the controller, as {ref}`monitor-sites-scrape-the-controller` shows.
+Without a leader, the controller exports no site series.
+The site alerts then cannot fire.
+
 What to do for each alert:
 
 - `DialinSiteDown`: read the `reason` label of the alert.
@@ -166,6 +176,8 @@ What to do for each alert:
 - `DialinDuplicateIdentity`: two remotes use one key.
   Give each remote its own key pair, and update the peer in the site.
   See {doc}`change-a-site`.
+- `DialinControllerDown`: check the controller pods in the namespace of the chart, and the holder of the Lease `dialin.bluedynamics.eu`.
+  Until a pod leads again, no site gets a new status.
 
 The availability records are `dialin_site:availability:ratio_1d`, `ratio_7d`, and `ratio_30d`.
 Each record is the share of time that a site was ready.
