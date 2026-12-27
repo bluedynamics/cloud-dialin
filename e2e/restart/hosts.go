@@ -20,6 +20,7 @@ package restart
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -191,9 +192,13 @@ func (h *harness) waitInterfacesAnswer(t *testing.T, site string, started time.T
 			last = at
 		}
 	}
-	missed := make([]string, 0, len(misses))
-	for _, what := range slices.Sorted(maps.Keys(misses)) {
-		missed = append(missed, fmt.Sprintf("%d times %s", misses[what], what))
+	missed := "none"
+	if len(misses) > 0 {
+		list := make([]string, 0, len(misses))
+		for _, what := range slices.Sorted(maps.Keys(misses)) {
+			list = append(list, fmt.Sprintf("%d times %s", misses[what], what))
+		}
+		missed = strings.Join(list, "; ")
 	}
 	if len(missing) > 0 {
 		// ctx has ended; the test's context is still live.
@@ -204,12 +209,12 @@ func (h *harness) waitInterfacesAnswer(t *testing.T, site string, started time.T
 		h.dumpDiagnostics(t)
 		t.Fatalf("site %s: no call to %s answered %q within %s of the hosts' start; %d calls, answered: %s; "+
 			"the calls that answered no interface: %s", site, url, missing, hostsAnswerLimit, calls,
-			strings.Join(answered, ", "), strings.Join(missed, "; "))
+			cmp.Or(strings.Join(answered, ", "), "none"), missed)
 	}
 	t.Logf("setup: site %s: every interface answered a call to %s %.1fs after the hosts started: %s (%d calls)",
 		site, url, last.Sub(started).Seconds(), strings.Join(answered, ", "), calls)
-	if len(missed) > 0 {
-		t.Logf("setup: site %s: the calls that answered no interface: %s", site, strings.Join(missed, "; "))
+	if len(misses) > 0 {
+		t.Logf("setup: site %s: the calls that answered no interface: %s", site, missed)
 	}
 }
 

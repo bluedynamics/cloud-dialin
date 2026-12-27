@@ -178,18 +178,24 @@ func (h *harness) restartController(t *testing.T) {
 	}
 	rolledOutAt := time.Now()
 	var (
-		leader  string
+		leader  string // the holder of the last read that succeeded
 		lastErr error
 	)
 	err = wait.PollUntilContextTimeout(ctx, 500*time.Millisecond, newLeaderLimit, true,
 		func(ctx context.Context) (bool, error) {
-			leader, lastErr = h.controllerLeader(ctx)
-			return lastErr == nil && leader != "" && leader != before, nil
+			holder, err := h.controllerLeader(ctx)
+			if err != nil {
+				// The read that the limit cuts short fails too.
+				lastErr = err
+				return false, nil
+			}
+			leader, lastErr = holder, nil
+			return leader != "" && leader != before, nil
 		})
 	if err != nil {
 		h.logController(ctx, t)
-		t.Fatalf("no new controller leads within %s of the rollout: the Lease %s names %q, before the restart %q: "+
-			"%v (last error %v)", newLeaderLimit, controllerLeaseName, leader, before, err, lastErr)
+		t.Fatalf("no new controller leads within %s of the rollout: the Lease %s named %q at its last read, "+
+			"before the restart %q: %v (last error %v)", newLeaderLimit, controllerLeaseName, leader, before, err, lastErr)
 	}
 	t.Logf("controller: the new controller leads %.1fs after the restart, %.1fs after its rollout "+
 		"(Lease %s: %s, before %s)", time.Since(restartedAt).Seconds(), time.Since(rolledOutAt).Seconds(),
