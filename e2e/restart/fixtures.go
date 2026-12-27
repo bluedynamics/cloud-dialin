@@ -78,6 +78,9 @@ const (
 	controllerName      = "cloud-dialin-controller"
 	controllerReplicas  = 1
 	controllerSelector  = "app.kubernetes.io/name=cloud-dialin,app.kubernetes.io/component=controller"
+	// controllerLeaseName names the Lease of the controller's leader election
+	// (LeaderElectionID in cmd/controller).
+	controllerLeaseName = "dialin.bluedynamics.eu"
 
 	gatewayLabel = "dialin.bluedynamics.eu/gateway"
 	gatewayNodes = 4

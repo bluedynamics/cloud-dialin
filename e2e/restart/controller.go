@@ -140,28 +140,73 @@ func (h *harness) scaleController(ctx context.Context, replicas int32) error {
 	return nil
 }
 
+// newLeaderLimit is how long the new controller may take, from the end of
+// its rollout, to lead.
+const newLeaderLimit = 60 * time.Second
+
 // restartController restarts the controller as every chart upgrade does,
-// with kubectl rollout restart of its Deployment, and waits up to 3 min for
-// the rollout. A cleanup waits until exactly one controller pod runs and is
-// available, also after a failure, so that the next test starts with one
-// controller.
+// with kubectl rollout restart of its Deployment, waits up to 3 min for the
+// rollout, and then up to 60 s until the new controller leads: the Lease of
+// the leader election names another holder than before the restart. A ready
+// pod does not lead yet. The old leader does not release the Lease when it
+// stops, so the new pod takes it only once it has run out, and reconciles
+// nothing before. What a caller observes after the return, it observes of a
+// controller that works. A cleanup waits until exactly one controller pod
+// runs and is available, also after a failure, so that the next test starts
+// with one controller.
 func (h *harness) restartController(t *testing.T) {
 	t.Helper()
+	ctx := t.Context()
 	t.Cleanup(func() {
 		// t.Context() has ended by now.
 		if err := h.scaleController(context.Background(), controllerReplicas); err != nil {
 			t.Errorf("after the controller's restart: %v", err)
 		}
 	})
-	deployment := "deployment/" + controllerName
-	if _, err := h.kubectl(t.Context(), "-n", controllerNamespace, "rollout", "restart", deployment); err != nil {
-		t.Fatal(err)
-	}
-	_, err := h.kubectl(t.Context(), "-n", controllerNamespace, "rollout", "status", deployment, "--timeout=3m")
+	before, err := h.controllerLeader(ctx)
 	if err != nil {
-		h.logController(t.Context(), t)
 		t.Fatal(err)
 	}
+	deployment := "deployment/" + controllerName
+	restartedAt := time.Now()
+	if _, err := h.kubectl(ctx, "-n", controllerNamespace, "rollout", "restart", deployment); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.kubectl(ctx, "-n", controllerNamespace, "rollout", "status", deployment, "--timeout=3m"); err != nil {
+		h.logController(ctx, t)
+		t.Fatal(err)
+	}
+	rolledOutAt := time.Now()
+	var (
+		leader  string
+		lastErr error
+	)
+	err = wait.PollUntilContextTimeout(ctx, 500*time.Millisecond, newLeaderLimit, true,
+		func(ctx context.Context) (bool, error) {
+			leader, lastErr = h.controllerLeader(ctx)
+			return lastErr == nil && leader != "" && leader != before, nil
+		})
+	if err != nil {
+		h.logController(ctx, t)
+		t.Fatalf("no new controller leads within %s of the rollout: the Lease %s names %q, before the restart %q: "+
+			"%v (last error %v)", newLeaderLimit, controllerLeaseName, leader, before, err, lastErr)
+	}
+	t.Logf("controller: the new controller leads %.1fs after the restart, %.1fs after its rollout "+
+		"(Lease %s: %s, before %s)", time.Since(restartedAt).Seconds(), time.Since(rolledOutAt).Seconds(),
+		controllerLeaseName, leader, before)
+}
+
+// controllerLeader returns the holder of the Lease of the controller's leader
+// election, "" while it has none.
+func (h *harness) controllerLeader(ctx context.Context) (string, error) {
+	lease, err := h.cs.CoordinationV1().Leases(controllerNamespace).Get(ctx, controllerLeaseName, metav1.GetOptions{})
+	if err != nil {
+		return "", fmt.Errorf("get the controller's Lease %s: %w", controllerLeaseName, err)
+	}
+	if lease.Spec.HolderIdentity == nil {
+		return "", nil
+	}
+	return *lease.Spec.HolderIdentity, nil
 }
 
 // setProbeInterval changes the gateway's spec.probe.interval to d, as a user

@@ -60,7 +60,7 @@ const (
 	controllerContainerName = "manager"
 	memorySampleInterval    = 5 * time.Second
 	// steadyPhase is how long the phase steady lasts, and the phase restart
-	// after the controller's rollout.
+	// from the moment the new controller leads.
 	steadyPhase = 2 * time.Minute
 	// memoryBound is half the chart's memory limit of 128 MiB for the
 	// controller's container (C81).
@@ -83,12 +83,13 @@ const (
 
 // TestControllerMemoryAtTheCapacityTarget measures the working set of the
 // controller's container with 500 sites of 3 peers and 3 ports each (C81):
-// while it accepts them, in a steady state of 2 min, and over 2 min after a
-// restart, as every chart upgrade does (Review Focus 4). It prints the peak
-// of each phase in a measure: line. It asserts that every peak stays at or
-// below half the chart's limit of 128 MiB and that the container is not
-// restarted. No remote connects, so the controller has no EndpointSlices and
-// no tunnel status to write; the bound leaves room for them.
+// while it accepts them, in a steady state of 2 min, and over a restart, as
+// every chart upgrade does (Review Focus 4), until the new controller has
+// led for 2 min. It prints the peak of each phase in a measure: line. It
+// asserts that every peak stays at or below half the chart's limit of
+// 128 MiB and that the container is not restarted. No remote connects, so
+// the controller has no EndpointSlices and no tunnel status to write; the
+// bound leaves room for them.
 func TestControllerMemoryAtTheCapacityTarget(t *testing.T) {
 	h := newHarness(t)
 	h.recreateNamespace(t, namespace) // no other gateway claims the NodePort or loads the controller (C81)
@@ -108,14 +109,17 @@ func TestControllerMemoryAtTheCapacityTarget(t *testing.T) {
 	t.Logf("memory: %d sites created in %.1fs, all accepted %.1fs after the first create",
 		capacitySites, created.Seconds(), time.Since(createdAt).Seconds())
 
-	sampler.setPhase(phaseSteady)
+	sampler.setPhase(phaseSteady, "")
 	sleep(t, steadyPhase)
 	steady := h.requireControllerReading(t)
 
-	sampler.setPhase(phaseRestart)
+	// The phase restart holds the new pod's readings only: until the
+	// Deployment has created it, the newest pod is still the old one, at the
+	// highest working set of the run.
+	sampler.setPhase(phaseRestart, steady.pod)
 	restartedAt := time.Now()
 	h.restartController(t)
-	t.Logf("memory: controller restarted in %.1fs", time.Since(restartedAt).Seconds())
+	t.Logf("memory: controller restarted and leading after %.1fs", time.Since(restartedAt).Seconds())
 	sleep(t, steadyPhase)
 	restarted := h.requireControllerReading(t)
 	stopSampler()
@@ -127,12 +131,13 @@ func TestControllerMemoryAtTheCapacityTarget(t *testing.T) {
 	assert.LessOrEqual(t, max(peaks[phaseCreate], peaks[phaseSteady], peaks[phaseRestart]), uint64(memoryBound),
 		"half the chart's limit of 128 MiB")
 
-	// The restart counts are compared within one pod: the first pod's from
-	// before the phase create to the end of the phase steady, and the new
-	// pod's over the phase restart, at whose start the pod did not exist.
 	assert.Equal(t, first.pod, steady.pod, "the controller's pod over the phases create and steady")
-	restartsBefore, restartsAfter := first.restarts, steady.restarts+restarted.restarts
-	if !assert.Equal(t, restartsBefore, restartsAfter, "the controller's container was not restarted") {
+	assert.NotEqual(t, steady.pod, restarted.pod, "the controller's pod after the restart is a new one")
+	sameContainer := assert.Equal(t, first.restarts, steady.restarts,
+		"the restarts of the first pod's container over the phases create and steady")
+	sameContainer = assert.Zero(t, restarted.restarts,
+		"the restarts of the new pod's container over the phase restart") && sameContainer
+	if !sameContainer {
 		for _, r := range []controllerReading{steady, restarted} {
 			t.Logf("memory: controller pod %s, %d restarts, last termination of the container manager: %s",
 				r.pod, r.restarts, r.lastTermination)
@@ -354,10 +359,13 @@ func (h *harness) requireControllerReading(t *testing.T) controllerReading {
 // memorySampler reads the controller's working set every 5 s and keeps the
 // peak of each phase.
 type memorySampler struct {
-	mu      sync.Mutex
-	phase   string
+	mu    sync.Mutex
+	phase string
+	// except is the pod whose readings the phase drops, "" for none.
+	except  string
 	peak    map[string]uint64
-	samples map[string]int  // the successful reads per phase
+	samples map[string]int  // the readings kept per phase
+	dropped map[string]int  // the readings of except per phase
 	failed  map[string]bool // the phases whose first failed read was logged
 }
 
@@ -366,7 +374,10 @@ type memorySampler struct {
 // its test.
 func (h *harness) startMemorySampler(t *testing.T, phase string) (s *memorySampler, stop func()) {
 	t.Helper()
-	s = &memorySampler{phase: phase, peak: map[string]uint64{}, samples: map[string]int{}, failed: map[string]bool{}}
+	s = &memorySampler{
+		phase: phase, peak: map[string]uint64{}, samples: map[string]int{}, dropped: map[string]int{},
+		failed: map[string]bool{},
+	}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() {
@@ -377,11 +388,14 @@ func (h *harness) startMemorySampler(t *testing.T, phase string) (s *memorySampl
 		tick := time.NewTicker(memorySampleInterval)
 		defer tick.Stop()
 		for {
+			// A reading belongs to the phase in which its read started: a
+			// read that returns after a phase change saw the phase before.
+			phase, except := s.current()
 			r, err := h.controllerWorkingSet(ctx)
 			if ctx.Err() != nil {
 				return
 			}
-			s.record(t, r, err)
+			s.record(t, phase, except, r, err)
 			select {
 			case <-ctx.Done():
 				return
@@ -397,41 +411,58 @@ func (h *harness) startMemorySampler(t *testing.T, phase string) (s *memorySampl
 	return s, stop
 }
 
-// record keeps the reading r in the current phase's peak. A failed read,
-// as while the restarted controller's pod has no stats yet, is logged once
-// per phase.
-func (s *memorySampler) record(t *testing.T, r controllerReading, err error) {
+// record keeps the reading r in the peak of phase, the phase in which its
+// read started. It drops a reading of the pod except, and logs the first one
+// of a phase. A failed read, as while the restarted controller's pod has no
+// stats yet, is logged once per phase.
+func (s *memorySampler) record(t *testing.T, phase, except string, r controllerReading, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err != nil {
-		if !s.failed[s.phase] {
-			s.failed[s.phase] = true
-			t.Logf("memory: phase %s: %v (the first failed read of the phase; the sampling goes on)", s.phase, err)
+	switch {
+	case err != nil:
+		if !s.failed[phase] {
+			s.failed[phase] = true
+			t.Logf("memory: phase %s: %v (the first failed read of the phase; the sampling goes on)", phase, err)
 		}
-		return
+	case r.pod == except:
+		if s.dropped[phase] == 0 {
+			t.Logf("memory: phase %s: dropped a reading of %d bytes of pod %s, the pod of before the phase "+
+				"(the first dropped reading of the phase; the sampling goes on)", phase, r.workingSet, r.pod)
+		}
+		s.dropped[phase]++
+	default:
+		s.samples[phase]++
+		s.peak[phase] = max(s.peak[phase], r.workingSet)
 	}
-	s.samples[s.phase]++
-	s.peak[s.phase] = max(s.peak[s.phase], r.workingSet)
 }
 
-// setPhase starts the phase phase.
-func (s *memorySampler) setPhase(phase string) {
+// setPhase starts the phase phase. The phase drops the readings of the pod
+// except; "" drops none.
+func (s *memorySampler) setPhase(phase, except string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.phase = phase
+	s.phase, s.except = phase, except
 }
 
-// peaks logs the peak and the number of successful reads of each phase,
-// fails the test for a phase without a successful read, and returns the
-// peaks in bytes by phase. Call it once the sampling has stopped.
+// current returns the phase and the pod whose readings it drops.
+func (s *memorySampler) current() (phase, except string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.phase, s.except
+}
+
+// peaks logs the peak and the numbers of readings kept and dropped of each
+// phase, fails the test for a phase without a reading, and returns the peaks
+// in bytes by phase. Call it once the sampling has stopped.
 func (s *memorySampler) peaks(t *testing.T) map[string]uint64 {
 	t.Helper()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, phase := range []string{phaseCreate, phaseSteady, phaseRestart} {
-		t.Logf("memory: phase %s: peak %d bytes in %d reads", phase, s.peak[phase], s.samples[phase])
+		t.Logf("memory: phase %s: peak %d bytes in %d readings, %d readings of the pod before dropped",
+			phase, s.peak[phase], s.samples[phase], s.dropped[phase])
 		if s.samples[phase] == 0 {
-			t.Errorf("phase %s: no successful read of the controller's working set", phase)
+			t.Errorf("phase %s: no reading of the controller's working set", phase)
 		}
 	}
 	return s.peak

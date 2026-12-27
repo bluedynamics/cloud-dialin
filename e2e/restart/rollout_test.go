@@ -138,7 +138,9 @@ func TestRolloutWaitsForADownNode(t *testing.T) {
 // TestRolloutOfTheControllerLosesNoCall restarts the controller, as every
 // chart upgrade does, under a steady stream of calls to acme (Review Focus 4).
 // The new controller renders the same DaemonSet, so the DaemonSet's
-// generation stays, no gateway pod is replaced, and acme loses no call.
+// generation stays, no gateway pod is replaced, and acme loses no call. The
+// test compares 30 s after the new controller took the lead: a controller
+// that does not lead yet changes nothing, whatever it would render.
 func TestRolloutOfTheControllerLosesNoCall(t *testing.T) {
 	h := setup(t)
 	h.waitSiteSlices(t)
@@ -148,7 +150,7 @@ func TestRolloutOfTheControllerLosesNoCall(t *testing.T) {
 
 	restartedAt := time.Now()
 	h.restartController(t)
-	t.Logf("controller: restarted in %.1fs", time.Since(restartedAt).Seconds())
+	t.Logf("controller: restarted and leading after %.1fs", time.Since(restartedAt).Seconds())
 	sleep(t, 30*time.Second)
 
 	ok, failed, _ := calls()
