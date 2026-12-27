@@ -114,9 +114,10 @@ func TestControllerMemoryAtTheCapacityTarget(t *testing.T) {
 	sleep(t, steadyPhase)
 	steady := h.requireControllerReading(t)
 
-	// The phase restart holds the new pod's readings only: until the
+	// The peak of the phase restart is the new pod's alone: until the
 	// Deployment has created it, the newest pod is still the old one, at the
-	// highest working set of the run.
+	// highest working set of the run. Those readings count under the phase
+	// steady, so the bound covers them too.
 	sampler.setPhase(phaseRestart, steady.pod)
 	restartedAt := time.Now()
 	h.restartController(t)
@@ -362,11 +363,12 @@ func (h *harness) requireControllerReading(t *testing.T) controllerReading {
 type memorySampler struct {
 	mu    sync.Mutex
 	phase string
-	// except is the pod whose readings the phase drops, "" for none.
-	except  string
+	// oldPod is the controller's pod of before the phase, "" for none. Its
+	// readings count under the phase steady, the phase that pod ran in.
+	oldPod  string
 	peak    map[string]uint64
-	samples map[string]int  // the readings kept per phase
-	dropped map[string]int  // the readings of except per phase
+	samples map[string]int  // the readings counted per phase
+	old     map[string]int  // the readings of oldPod per phase they were taken in
 	failed  map[string]bool // the phases whose first failed read was logged
 }
 
@@ -376,7 +378,7 @@ type memorySampler struct {
 func (h *harness) startMemorySampler(t *testing.T, phase string) (s *memorySampler, stop func()) {
 	t.Helper()
 	s = &memorySampler{
-		phase: phase, peak: map[string]uint64{}, samples: map[string]int{}, dropped: map[string]int{},
+		phase: phase, peak: map[string]uint64{}, samples: map[string]int{}, old: map[string]int{},
 		failed: map[string]bool{},
 	}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -391,12 +393,12 @@ func (h *harness) startMemorySampler(t *testing.T, phase string) (s *memorySampl
 		for {
 			// A reading belongs to the phase in which its read started: a
 			// read that returns after a phase change saw the phase before.
-			phase, except := s.current()
+			phase, oldPod := s.current()
 			r, err := h.controllerWorkingSet(ctx)
 			if ctx.Err() != nil {
 				return
 			}
-			s.record(t, phase, except, r, err)
+			s.record(t, phase, oldPod, r, err)
 			select {
 			case <-ctx.Done():
 				return
@@ -412,11 +414,13 @@ func (h *harness) startMemorySampler(t *testing.T, phase string) (s *memorySampl
 	return s, stop
 }
 
-// record keeps the reading r in the peak of phase, the phase in which its
-// read started. It drops a reading of the pod except, and logs the first one
-// of a phase. A failed read, as while the restarted controller's pod has no
-// stats yet, is logged once per phase.
-func (s *memorySampler) record(t *testing.T, phase, except string, r controllerReading, err error) {
+// record counts the reading r in the peak of phase, the phase in which its
+// read started. A reading of the pod oldPod counts under the phase steady
+// instead: the bound covers it there, and the peak of the phase restart stays
+// the new pod's. The first such reading of a phase is logged. A failed read,
+// as while the restarted controller's pod has no stats yet, is logged once
+// per phase.
+func (s *memorySampler) record(t *testing.T, phase, oldPod string, r controllerReading, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	switch {
@@ -425,43 +429,49 @@ func (s *memorySampler) record(t *testing.T, phase, except string, r controllerR
 			s.failed[phase] = true
 			t.Logf("memory: phase %s: %v (the first failed read of the phase; the sampling goes on)", phase, err)
 		}
-	case r.pod == except:
-		if s.dropped[phase] == 0 {
-			t.Logf("memory: phase %s: dropped a reading of %d bytes of pod %s, the pod of before the phase "+
-				"(the first dropped reading of the phase; the sampling goes on)", phase, r.workingSet, r.pod)
+	case r.pod == oldPod:
+		if s.old[phase] == 0 {
+			t.Logf("memory: phase %s: a reading of %d bytes of pod %s, the pod of before the phase, counts under "+
+				"the phase %s (the first such reading of the phase; the sampling goes on)",
+				phase, r.workingSet, r.pod, phaseSteady)
 		}
-		s.dropped[phase]++
+		s.old[phase]++
+		s.samples[phaseSteady]++
+		s.peak[phaseSteady] = max(s.peak[phaseSteady], r.workingSet)
 	default:
 		s.samples[phase]++
 		s.peak[phase] = max(s.peak[phase], r.workingSet)
 	}
 }
 
-// setPhase starts the phase phase. The phase drops the readings of the pod
-// except; "" drops none.
-func (s *memorySampler) setPhase(phase, except string) {
+// setPhase starts the phase phase. oldPod is the controller's pod of before
+// the phase, whose readings from now on count under the phase steady; ""
+// names no such pod.
+func (s *memorySampler) setPhase(phase, oldPod string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.phase, s.except = phase, except
+	s.phase, s.oldPod = phase, oldPod
 }
 
-// current returns the phase and the pod whose readings it drops.
-func (s *memorySampler) current() (phase, except string) {
+// current returns the phase and the controller's pod of before it.
+func (s *memorySampler) current() (phase, oldPod string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.phase, s.except
+	return s.phase, s.oldPod
 }
 
-// peaks logs the peak and the numbers of readings kept and dropped of each
-// phase, fails the test for a phase without a reading, and returns the peaks
-// in bytes by phase. Call it once the sampling has stopped.
+// peaks logs, for each phase, the peak, the number of readings counted under
+// it, and the number of readings of the pod of before the phase taken in it,
+// which count under the phase steady. It fails the test for a phase without
+// a reading, and returns the peaks in bytes by phase. Call it once the
+// sampling has stopped.
 func (s *memorySampler) peaks(t *testing.T) map[string]uint64 {
 	t.Helper()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, phase := range []string{phaseCreate, phaseSteady, phaseRestart} {
-		t.Logf("memory: phase %s: peak %d bytes in %d readings, %d readings of the pod before dropped",
-			phase, s.peak[phase], s.samples[phase], s.dropped[phase])
+		t.Logf("memory: phase %s: peak %d bytes in %d readings; %d readings taken in this phase were of the pod "+
+			"of before it and count under the phase %s", phase, s.peak[phase], s.samples[phase], s.old[phase], phaseSteady)
 		if s.samples[phase] == 0 {
 			t.Errorf("phase %s: no reading of the controller's working set", phase)
 		}
