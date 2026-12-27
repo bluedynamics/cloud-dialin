@@ -63,9 +63,9 @@ const (
 	// steadyPhase is how long the phase steady lasts, and the phase restart
 	// from the moment the new controller leads.
 	steadyPhase = 2 * time.Minute
-	// memoryBound is half the chart's memory limit of 128 MiB for the
+	// memoryBound is half the chart's memory limit of 192 MiB for the
 	// controller's container (C81).
-	memoryBound = 64 << 20
+	memoryBound = 96 << 20
 )
 
 // capacityPorts are the ports of every capacity site.
@@ -88,7 +88,7 @@ const (
 // every chart upgrade does (Review Focus 4), until the new controller has
 // led for 2 min. It prints the peak of each phase in a measure: line. It
 // asserts that every peak stays at or below half the chart's limit of
-// 128 MiB and that the container is not restarted. No remote connects, so
+// 192 MiB and that the container is not restarted. No remote connects, so
 // the controller has no EndpointSlices and no tunnel status to write; the
 // bound leaves room for them.
 func TestControllerMemoryAtTheCapacityTarget(t *testing.T) {
@@ -127,11 +127,11 @@ func TestControllerMemoryAtTheCapacityTarget(t *testing.T) {
 	stopSampler()
 
 	peaks := sampler.peaks(t)
-	t.Logf("measure: sites=%d peers=%d ports=%d create_peak=%.1fMiB steady_peak=%.1fMiB restart_peak=%.1fMiB limit=128MiB",
+	t.Logf("measure: sites=%d peers=%d ports=%d create_peak=%.1fMiB steady_peak=%.1fMiB restart_peak=%.1fMiB limit=192MiB",
 		capacitySites, capacitySites*capacityPeersPerSite, capacitySites*len(capacityPorts),
 		mebibytes(peaks[phaseCreate]), mebibytes(peaks[phaseSteady]), mebibytes(peaks[phaseRestart]))
 	assert.LessOrEqual(t, max(peaks[phaseCreate], peaks[phaseSteady], peaks[phaseRestart]), uint64(memoryBound),
-		"half the chart's limit of 128 MiB")
+		"half the chart's limit of 192 MiB")
 
 	assert.Equal(t, first.pod, steady.pod, "the controller's pod over the phases create and steady")
 	assert.NotEqual(t, steady.pod, restarted.pod, "the controller's pod after the restart is a new one")
