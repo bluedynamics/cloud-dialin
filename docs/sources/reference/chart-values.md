@@ -33,7 +33,7 @@ See {ref}`install-cert-manager` and {ref}`install-chart`.
 | `imagePullSecrets` | array | `[]` | Pull secrets of the controller pods. |
 | `nameOverride` | string | `""` | Replaces the chart name in resource names. |
 | `fullnameOverride` | string | `""` | Replaces the full resource name. |
-| `resources` | object | requests 10m CPU and 64Mi memory, limits 500m CPU and 128Mi memory | Resource requests and limits of the controller. |
+| `resources` | object | requests 10m CPU and 96Mi memory, limits 500m CPU and 192Mi memory | Resource requests and limits of the controller. |
 | `nodeSelector` | object | `{}` | Node selector of the controller pods. |
 | `tolerations` | array | `[]` | Tolerations of the controller pods. |
 | `affinity` | object | `{}` | Affinity of the controller pods. |
