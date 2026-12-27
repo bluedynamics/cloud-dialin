@@ -53,6 +53,7 @@ func TestRolloutLosesNoCall(t *testing.T) {
 	ctx := t.Context()
 	h.waitSiteSlices(t)
 	before := h.gatewayPodUIDs(t)
+	require.Len(t, before, gatewayNodes, "live gateway pods before the rollout")
 	acme := h.startCallsTo(t, siteURL)
 	other := h.startCallsTo(t, otherURL)
 	stopLog := h.startRolloutLog(t)
@@ -82,9 +83,17 @@ func TestRolloutLosesNoCall(t *testing.T) {
 // frozen with docker pause, under a steady stream of calls to acme (Review
 // Focus 3). Worker-4's old pod, not ready, uses up the rollout's
 // maxUnavailable of 1, and so does worker-4 while that pod terminates without
-// a new one (K28). So the rollout must replace no pod on worker-1, worker-2
-// or worker-3 for 60 s. After the unpause the rollout must end with the new
-// argument on all four pods, and acme must have lost no call.
+// a new one (K28). The test shows two things. The rollout replaces no pod on
+// worker-1, worker-2 or worker-3 for 60 s after the change. And acme, which
+// has no peer on the down node, loses no call until the rollout has ended
+// after the unpause, with the new argument on all four pods.
+//
+// It does not show that never more than one server is out. When the node
+// returns, the DaemonSet can take the next node's pod while the returned node
+// has no ready pod yet. Acme cannot see that, because worker-4 is not one of
+// its two servers. The rollout log prints the most gateway nodes without a
+// ready pod that one sample saw, and for how long; the number is logged, not
+// asserted.
 func TestRolloutWaitsForADownNode(t *testing.T) {
 	h := setup(t)
 	ctx := t.Context()
@@ -102,7 +111,9 @@ func TestRolloutWaitsForADownNode(t *testing.T) {
 	t.Logf("down node: the API shows pod %s on %s with Ready false %.1fs after the pause",
 		down.Name, h.worker4, notReady.Sub(pausedAt).Seconds())
 
+	// Worker-4's pod is not ready, but it is live: nothing has deleted it yet.
 	before := h.gatewayPodUIDs(t)
+	require.Len(t, before, gatewayNodes, "live gateway pods before the setting change")
 	changedAt := time.Now()
 	h.setProbeInterval(t, rolloutProbeInterval)
 	healthy := []string{h.worker1, h.worker2, h.worker3}
@@ -132,7 +143,8 @@ func TestRolloutWaitsForADownNode(t *testing.T) {
 
 	ok, failed, _ := calls()
 	stopLog()
-	assert.Zero(t, failed, "site acme loses no call while a rollout waits for a node (%d ok)", ok)
+	assert.Zero(t, failed, "site acme, which has no peer on the down node, loses no call "+
+		"while a rollout waits for that node (%d ok)", ok)
 }
 
 // TestRolloutOfTheControllerLosesNoCall restarts the controller, as every
@@ -145,6 +157,7 @@ func TestRolloutOfTheControllerLosesNoCall(t *testing.T) {
 	h := setup(t)
 	h.waitSiteSlices(t)
 	before := h.gatewayPodUIDs(t)
+	require.Len(t, before, gatewayNodes, "live gateway pods before the controller's restart")
 	generation := h.daemonSetGeneration(t)
 	calls := h.startCallsTo(t, siteURL)
 
@@ -223,8 +236,11 @@ func podReady(pod *corev1.Pod) bool {
 // startRolloutLog logs once a second, when it has changed, what a lost call
 // is placed against (C74): per gateway node the UID, the address and the
 // readiness of its live gateway pod, and acme's slice of the node with its
-// endpoint's address and readiness. stop ends the log after its last line;
-// a cleanup ends it too, because a goroutine must not log after its test.
+// endpoint's address and readiness. When it ends, it logs the most gateway
+// nodes without a ready live pod that one sample saw, and for how long the
+// samples showed that many: a number to read, not a bound. stop ends the log
+// after its last line; a cleanup ends it too, because a goroutine must not
+// log after its test.
 func (h *harness) startRolloutLog(t *testing.T) (stop func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
@@ -233,14 +249,39 @@ func (h *harness) startRolloutLog(t *testing.T) (stop func()) {
 		defer close(done)
 		tick := time.NewTicker(time.Second)
 		defer tick.Stop()
-		last := ""
+		var (
+			last     string
+			worst    int           // the most nodes without a ready live pod at one sample
+			worstFor time.Duration // how long the samples showed that many
+			prev     int           // the number at the sample before
+			prevAt   time.Time     // zero before the first sample
+		)
+		// count adds the time since the sample before to worstFor when that
+		// sample showed the worst number.
+		count := func(now time.Time) {
+			if !prevAt.IsZero() && prev == worst {
+				worstFor += now.Sub(prevAt)
+			}
+		}
+		defer func() {
+			count(time.Now())
+			t.Logf("rollout log: at most %d of %d gateway nodes without a ready live pod at one sample, "+
+				"for %.0fs in all (sampled once a second; logged, not asserted)", worst, gatewayNodes, worstFor.Seconds())
+		}()
 		for {
-			line, err := h.rolloutState(ctx)
+			line, down, err := h.rolloutState(ctx)
 			if ctx.Err() != nil {
 				return
 			}
 			if err != nil {
 				line = err.Error()
+			} else {
+				now := time.Now()
+				count(now)
+				if down > worst {
+					worst, worstFor = down, 0
+				}
+				prev, prevAt = down, now
 			}
 			if line != last {
 				t.Logf("rollout log %s: %s", clock(time.Now()), line)
@@ -263,34 +304,39 @@ func (h *harness) startRolloutLog(t *testing.T) (stop func()) {
 
 // rolloutState describes, per gateway node, its live gateway pod by the
 // first 8 characters of its UID, its address and its readiness, and acme's
-// slices of the node by their endpoints' addresses and readiness.
-func (h *harness) rolloutState(ctx context.Context) (string, error) {
+// slices of the node by their endpoints' addresses and readiness. down is
+// the number of gateway nodes without a ready live pod.
+func (h *harness) rolloutState(ctx context.Context) (line string, down int, err error) {
 	pods, err := h.cs.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{
 		LabelSelector: labels.SelectorFromSet(podLabels).String(),
 	})
 	if err != nil {
-		return "", fmt.Errorf("list the gateway pods: %w", err)
+		return "", 0, fmt.Errorf("list the gateway pods: %w", err)
 	}
 	acmeSlices, err := h.siteSlices(ctx, siteName)
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
 	nodes := h.workers()
 	parts := make([]string, 0, len(nodes))
 	for _, node := range nodes {
 		var b strings.Builder
 		b.WriteString(h.shortNode(node) + ":")
-		live := 0
+		live, ready := 0, false
 		for j := range pods.Items {
 			p := &pods.Items[j]
 			if p.Spec.NodeName != node || p.DeletionTimestamp != nil {
 				continue
 			}
 			live++
+			ready = ready || podReady(p)
 			fmt.Fprintf(&b, " pod %s %s ready=%t", string(p.UID)[:8], p.Status.PodIP, podReady(p))
 		}
 		if live == 0 {
 			b.WriteString(" no live pod")
+		}
+		if !ready {
+			down++
 		}
 		found := 0
 		for _, s := range acmeSlices {
@@ -308,5 +354,5 @@ func (h *harness) rolloutState(ctx context.Context) (string, error) {
 		}
 		parts = append(parts, b.String())
 	}
-	return strings.Join(parts, "; "), nil
+	return strings.Join(parts, "; "), down, nil
 }
