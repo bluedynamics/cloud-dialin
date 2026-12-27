@@ -37,6 +37,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -284,6 +285,29 @@ func newClients(t *testing.T, cluster string) (kubernetes.Interface, client.Clie
 }
 
 func (h *harness) remotes() []*remote { return []*remote{h.remoteA, h.remoteB, h.remoteC} }
+
+// workers returns the gateway nodes, worker-1 first.
+func (h *harness) workers() []string { return []string{h.worker1, h.worker2, h.worker3, h.worker4} }
+
+// shortNode returns a gateway node's name as the logs and the measure: lines
+// print it, "worker-1" to "worker-4". The nodes' own names carry the
+// cluster's name, which differs from CNI to CNI. Another name stays as it
+// is.
+func (h *harness) shortNode(node string) string {
+	if i := slices.Index(h.workers(), node); i >= 0 {
+		return fmt.Sprintf("worker-%d", i+1)
+	}
+	return node
+}
+
+// shortNodes returns nodes, each named as shortNode names it.
+func (h *harness) shortNodes(nodes []string) []string {
+	short := make([]string, 0, len(nodes))
+	for _, node := range nodes {
+		short = append(short, h.shortNode(node))
+	}
+	return short
+}
 
 func requireEnv(t *testing.T, name string) string {
 	t.Helper()

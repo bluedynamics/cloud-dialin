@@ -22,6 +22,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/netip"
 	"sync"
 	"testing"
@@ -125,7 +126,7 @@ func TestControllerMemoryAtTheCapacityTarget(t *testing.T) {
 	stopSampler()
 
 	peaks := sampler.peaks(t)
-	t.Logf("measure: sites=%d peers=%d ports=%d create_peak=%dMiB steady_peak=%dMiB restart_peak=%dMiB limit=128MiB",
+	t.Logf("measure: sites=%d peers=%d ports=%d create_peak=%.1fMiB steady_peak=%.1fMiB restart_peak=%.1fMiB limit=128MiB",
 		capacitySites, capacitySites*capacityPeersPerSite, capacitySites*len(capacityPorts),
 		mebibytes(peaks[phaseCreate]), mebibytes(peaks[phaseSteady]), mebibytes(peaks[phaseRestart]))
 	assert.LessOrEqual(t, max(peaks[phaseCreate], peaks[phaseSteady], peaks[phaseRestart]), uint64(memoryBound),
@@ -468,6 +469,6 @@ func (s *memorySampler) peaks(t *testing.T) map[string]uint64 {
 	return s.peak
 }
 
-// mebibytes returns b in MiB, rounded up, so that a peak above the bound
-// never prints as the bound.
-func mebibytes(b uint64) uint64 { return (b + 1<<20 - 1) >> 20 }
+// mebibytes returns b in MiB, rounded up to a tenth, so that a peak above
+// the bound never prints as the bound.
+func mebibytes(b uint64) float64 { return math.Ceil(float64(b)*10/(1<<20)) / 10 }

@@ -189,7 +189,7 @@ test-zones: kind lint-e2e docker-build docker-build-gateway e2e-remote-image ## 
 	$(call e2e-go-test,$(E2E_ZONE_TESTS),40m)
 
 .PHONY: test-stickiness
-test-stickiness: kind lint-e2e docker-build docker-build-gateway e2e-remote-image ## Measure how a tunnel settles after its remote moves to another gateway server (on demand, not part of test-e2e) in the CNI=kindnet|cilium cluster.
+test-stickiness: kind lint-e2e docker-build docker-build-gateway e2e-remote-image ## Measure how a tunnel settles after its remote moves to another gateway server and how it recovers after packet loss (on demand, not part of test-e2e) in the CNI=kindnet|cilium cluster.
 	$(call e2e-go-test,$(E2E_STICKINESS_TESTS),30m)
 
 .PHONY: test-controller-memory

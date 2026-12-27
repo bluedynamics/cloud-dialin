@@ -275,11 +275,11 @@ func (h *harness) rolloutState(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	nodes := []string{h.worker1, h.worker2, h.worker3, h.worker4}
+	nodes := h.workers()
 	parts := make([]string, 0, len(nodes))
-	for i, node := range nodes {
+	for _, node := range nodes {
 		var b strings.Builder
-		fmt.Fprintf(&b, "worker-%d:", i+1)
+		b.WriteString(h.shortNode(node) + ":")
 		live := 0
 		for j := range pods.Items {
 			p := &pods.Items[j]

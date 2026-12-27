@@ -29,8 +29,12 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 )
 
-// moveWindow is how long traceMove samples a moved remote (C79).
-const moveWindow = 120 * time.Second
+// moveWindow is how long traceMove samples a moved remote, and
+// moveSampleInterval how often (C79).
+const (
+	moveWindow         = 120 * time.Second
+	moveSampleInterval = 2 * time.Second
+)
 
 // TestMoveByEndpointChange moves remote A from worker-1 to worker-2, in the
 // same zone, by a live change of its gateway peer's endpoint with wg set
@@ -64,8 +68,10 @@ func TestMoveByInterfaceRestart(t *testing.T) {
 
 // measureMove calls acme from the caller pod while move moves remote A to
 // worker-2's endpoint, traces the move, and prints the measure: line of the
-// move kind. Then it asserts the end state: acme answers through remote A
-// within 240 s, and exactly one pod holds remote A (C78).
+// move kind. The line names the sampling interval, because settled_after and
+// the two lists have no finer resolution. Then it asserts the end state: acme
+// answers through remote A within 240 s of the move, and exactly one pod
+// holds remote A (C78).
 func (h *harness) measureMove(t *testing.T, kind string, move func(endpoint string)) {
 	t.Helper()
 	h.waitSiteSlices(t)
@@ -74,20 +80,25 @@ func (h *harness) measureMove(t *testing.T, kind string, move func(endpoint stri
 	tr := h.traceMove(t, h.remoteA, func() { move(to) }, moveWindow)
 	_, failed, _ := calls()
 	t.Logf("measure: move=%s from=%s to=%s remote_endpoints=%s holders=%s "+
-		"gateway_endpoint_changes=%v released=%v settled_after=%s failed_calls=%d",
-		kind, h.worker1, h.worker2, strings.Join(tr.remoteEndpoints, ">"), strings.Join(tr.holders, ">"),
-		tr.gatewayEndpointChanges, tr.released, tr.settledAfter.Round(time.Second), failed)
-	// C78: the end state only
-	h.waitAnswer(t, siteURL, h.remoteA.body, 240*time.Second)
+		"gateway_endpoint_changes=%v released=%v settled_after=%s failed_calls=%d sample_interval=%s",
+		kind, h.shortNode(h.worker1), h.shortNode(h.worker2),
+		strings.Join(tr.remoteEndpoints, ">"), strings.Join(tr.holders, ">"),
+		tr.gatewayEndpointChanges, tr.released, tr.settledAfter.Round(time.Second), failed, moveSampleInterval)
+	// C78: the end state only. The 240 s count from the move; the trace has
+	// used up its window of them.
+	h.waitAnswer(t, siteURL, h.remoteA.body, time.Until(tr.movedAt.Add(240*time.Second)))
 	require.Len(t, h.podsHolding(t, h.remoteA.pub), 1, "exactly one pod holds remote A")
 }
 
 // moveTrace is what traceMove saw of a remote's move.
 type moveTrace struct {
+	// movedAt is when the move returned.
+	movedAt time.Time
 	// remoteEndpoints lists the gateway endpoint in the remote's wg0, as
 	// remoteEndpoint names it, and holders the nodes whose pods hold the
 	// remote's peer, joined with "+", or "(none)". Each starts with the
-	// state before the move and adds every change in order.
+	// state before the move and adds every change in order. Nodes have the
+	// names shortNode gives them.
 	remoteEndpoints, holders []string
 	// gatewayEndpointChanges and released are the rises of
 	// dialin_peer_endpoint_changes_total and dialin_peer_released_total for
@@ -100,38 +111,39 @@ type moveTrace struct {
 }
 
 // traceMove samples the remote r of the site acme once before it calls
-// move, and every 2 s after move returned until window has passed: the
-// gateway endpoint in r's wg0 and the nodes whose pods hold r's peer. It
-// logs every change.
+// move, and every 2 s (moveSampleInterval) after move returned until window
+// has passed: the gateway endpoint in r's wg0 and the nodes whose pods hold
+// r's peer. It logs every change.
 func (h *harness) traceMove(t *testing.T, r *remote, move func(), window time.Duration) moveTrace {
 	t.Helper()
-	nodes := map[netip.Addr]string{} // gateway node address → name
-	for _, node := range []string{h.worker1, h.worker2, h.worker3, h.worker4} {
-		nodes[h.nodeIP(t, node)] = node
+	nodes := map[netip.Addr]string{} // gateway node address → short name
+	for _, node := range h.workers() {
+		nodes[h.nodeIP(t, node)] = h.shortNode(node)
 	}
 	const (
 		endpointChangesMetric = "dialin_peer_endpoint_changes_total"
 		releasedMetric        = "dialin_peer_released_total"
 	)
 	var (
-		tr          moveTrace
-		moved, last time.Time // when move returned, and of the last change after that
+		tr   moveTrace
+		last time.Time // of the last change after the move
 	)
 	sample := func() {
+		t.Helper()
 		at := time.Now()
 		endpoint := remoteEndpoint(t, r, nodes)
 		holders := "(none)"
 		if held := h.podsHolding(t, r.pub); len(held) > 0 {
-			holders = strings.Join(held, "+")
+			holders = strings.Join(h.shortNodes(held), "+")
 		}
 		endpointChanged := addChange(&tr.remoteEndpoints, endpoint)
 		if !addChange(&tr.holders, holders) && !endpointChanged {
 			return
 		}
 		when := "before the move"
-		if !moved.IsZero() {
+		if !tr.movedAt.IsZero() {
 			last = at
-			when = at.Sub(moved).Round(100*time.Millisecond).String() + " after the move"
+			when = at.Sub(tr.movedAt).Round(100*time.Millisecond).String() + " after the move"
 		}
 		t.Logf("move: %s: %s's gateway endpoint %s, held by %s", when, r.name, endpoint, holders)
 	}
@@ -140,12 +152,12 @@ func (h *harness) traceMove(t *testing.T, r *remote, move func(), window time.Du
 	releasedBefore := h.peerCounter(t, releasedMetric, siteName, r.address)
 	sample()
 	move()
-	moved = time.Now()
-	tick := time.NewTicker(2 * time.Second)
+	tr.movedAt = time.Now()
+	tick := time.NewTicker(moveSampleInterval)
 	defer tick.Stop()
 	for {
 		sample()
-		if time.Since(moved) >= window {
+		if time.Since(tr.movedAt) >= window {
 			break
 		}
 		select {
@@ -157,13 +169,13 @@ func (h *harness) traceMove(t *testing.T, r *remote, move func(), window time.Du
 	tr.gatewayEndpointChanges = h.peerCounter(t, endpointChangesMetric, siteName, r.address) - changesBefore
 	tr.released = h.peerCounter(t, releasedMetric, siteName, r.address) - releasedBefore
 	if !last.IsZero() {
-		tr.settledAfter = last.Sub(moved)
+		tr.settledAfter = last.Sub(tr.movedAt)
 	}
 	return tr
 }
 
-// remoteEndpoint returns the gateway endpoint in r's wg0: the name of the
-// gateway node in nodes whose address it is, else its ip:port, or "(none)"
+// remoteEndpoint returns the gateway endpoint in r's wg0: the name nodes
+// gives the gateway node whose address it is, else its ip:port, or "(none)"
 // while it has none.
 func remoteEndpoint(t *testing.T, r *remote, nodes map[netip.Addr]string) string {
 	t.Helper()
@@ -238,15 +250,17 @@ func TestPacketLossLetsGoAndRecovers(t *testing.T) {
 		t.Fatalf("packet loss: no pod let go of remote A within 60 s of the start: %s %v, %v before: %v",
 			releasedMetric, released, releasedBefore, err)
 	}
-	letGo := time.Now()
-	t.Logf("packet loss: a pod let go of remote A %.1fs after the start", letGo.Sub(start).Seconds())
+	t.Logf("packet loss: a pod let go of remote A %.1fs after the start", time.Since(start).Seconds())
 	heal()
-	back := h.waitAnswer(t, siteURL, h.remoteA.body, 240*time.Second)
-	t.Logf("packet loss: acme answered through remote A %.1fs after the heal", back.Sub(letGo).Seconds())
+	// The loss ends when heal returns: it reads and logs the rules' counters
+	// before it deletes the rules.
+	healed := time.Now()
+	back := h.waitAnswer(t, siteURL, h.remoteA.body, time.Until(healed.Add(240*time.Second)))
+	t.Logf("packet loss: acme answered through remote A %.1fs after the heal", back.Sub(healed).Seconds())
 	_, failed, _ := calls()
 	holders := h.podsHolding(t, h.remoteA.pub)
 	t.Logf("measure: loss=%s settle_after=%s recovery_after_heal=%s holders=%s failed_calls=%d",
-		letGo.Sub(start).Round(time.Second), settled.Sub(start).Round(time.Second),
-		back.Sub(letGo).Round(time.Second), strings.Join(holders, ","), failed)
+		healed.Sub(start).Round(time.Second), settled.Sub(start).Round(time.Second),
+		back.Sub(healed).Round(time.Second), strings.Join(h.shortNodes(holders), ","), failed)
 	require.Len(t, holders, 1, "exactly one pod holds remote A")
 }
