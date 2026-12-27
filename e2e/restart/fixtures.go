@@ -224,6 +224,13 @@ func setup(t *testing.T) *harness {
 		// A leftover remote is from an earlier run.
 		_, _ = docker(t.Context(), "rm", "-f", r.name)
 	}
+	// A run that go test ended at its timeout ran no cleanup and leaves the
+	// nodes it paused frozen.
+	for _, node := range h.workers() {
+		if err := unpauseNode(t.Context(), node); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// A control case that ended before its cleanup leaves the controller
 	// scaled to 0.
 	if err := h.scaleController(t.Context(), controllerReplicas); err != nil {

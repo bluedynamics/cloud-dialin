@@ -299,8 +299,9 @@ func (h *harness) requireNoDNSOn(t *testing.T, node string) {
 		t.Fatalf("list the DNS pods on %s: %v", node, err)
 	}
 	if len(list.Items) > 0 {
-		t.Fatalf("DNS pod %s runs on %s; the outage test needs the cluster DNS elsewhere",
-			list.Items[0].Name, node)
+		t.Fatalf("DNS pod %s runs on %s; the outage test needs the cluster DNS elsewhere: "+
+			"run e2e/setup/pin-dns.sh %s, or create the cluster again with make e2e-cluster",
+			list.Items[0].Name, node, h.cluster)
 	}
 }
 
