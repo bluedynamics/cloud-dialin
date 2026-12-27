@@ -179,6 +179,12 @@ Replace the placeholders:
 - `GATEWAY_PUBLIC_KEY` with the gateway's public key
 - `ADDRESS_IN_ZONE_A` and `ADDRESS_IN_ZONE_B` with the `address` of a server in each zone from `status.endpoints`
 
+The files also contain the example addresses of this guide.
+`10.33.0.1` is the gateway's tunnel address, the address in its `spec.tunnelAddress` without the prefix length.
+`10.33.0.20` and `10.33.0.21` are the tunnel addresses of the two peers in `spec.peers`.
+If your gateway or your peers have other addresses, replace each address in every line that contains it.
+With a wrong address, the tunnel still completes its handshake but carries no calls.
+
 The two files differ in the key, the tunnel address, the routing table, and the server.
 The lines of the `[Interface]` sections do the following:
 
@@ -220,7 +226,13 @@ wg-quick up wg1
 ```
 
 Both interfaces carry calls to the site.
-To restart one interface, run `wg-quick down wg1` and then `wg-quick up wg1`.
+To restart one interface, take it down and bring it up again:
+
+```shell
+wg-quick down wg1
+wg-quick up wg1
+```
+
 The rule for its tunnel address then exists exactly once.
 The interface answers calls again.
 

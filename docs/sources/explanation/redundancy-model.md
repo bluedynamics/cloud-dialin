@@ -33,7 +33,8 @@ In the `DialinSite`, each replica is one {term}`peer`.
 Each peer has a tunnel of its own.
 
 A stock WireGuard client dials one endpoint for each `[Peer]` section of its configuration.
-A remote has one tunnel to one {term}`gateway server`.
+A WireGuard interface of a remote has one tunnel to one {term}`gateway server`.
+One remote host can run two such interfaces, as in {ref}`spread-peers-over-zones-one-host`.
 A gateway server is a node that runs a pod of the gateway.
 With the default NodePort Service, each gateway server has its own fixed public address.
 The remote's configuration names that address.
