@@ -57,6 +57,7 @@ func TestRolloutLosesNoCall(t *testing.T) {
 	acme := h.startCallsTo(t, siteURL)
 	other := h.startCallsTo(t, otherURL)
 	stopLog := h.startRolloutLog(t)
+	logHandover := h.startHandoverLog(t)
 
 	changedAt := time.Now()
 	h.setProbeInterval(t, rolloutProbeInterval)
@@ -76,6 +77,7 @@ func TestRolloutLosesNoCall(t *testing.T) {
 	ok, failed, _ := acme()
 	other() // logged only
 	stopLog()
+	logHandover(changedAt, failed)
 	assert.Zero(t, failed, "site acme, with peers on two servers, loses no call during the rollout (%d ok)", ok)
 }
 
@@ -100,6 +102,7 @@ func TestRolloutWaitsForADownNode(t *testing.T) {
 	h.waitSiteSlices(t)
 	calls := h.startCallsTo(t, siteURL)
 	stopLog := h.startRolloutLog(t)
+	logHandover := h.startHandoverLog(t)
 
 	failPaused := h.failPaused(t, []string{h.worker4})
 	down := h.gatewayPodOn(t, h.worker4)
@@ -143,6 +146,7 @@ func TestRolloutWaitsForADownNode(t *testing.T) {
 
 	ok, failed, _ := calls()
 	stopLog()
+	logHandover(changedAt, failed)
 	assert.Zero(t, failed, "site acme, which has no peer on the down node, loses no call "+
 		"while a rollout waits for that node (%d ok)", ok)
 }
@@ -171,6 +175,30 @@ func TestRolloutOfTheControllerLosesNoCall(t *testing.T) {
 	assert.Equal(t, generation, h.daemonSetGeneration(t),
 		"the generation of DaemonSet %s: the controller's restart does not change it", daemonSetName)
 	assert.Equal(t, before, h.gatewayPodUIDs(t), "the gateway pods' UIDs by node: the controller's restart replaces none")
+}
+
+// startHandoverLog starts a recorder of the API and of the caller's node for
+// acme. The function it returns logs, for the rollout since from, how the
+// rollout handed acme from one of its servers to the other, with the keys of
+// TestMeasureRollout's line and the number of acme's failed calls (C91): the
+// rollout log samples once a second and cannot show a time without a ready
+// endpoint. The line never changes the test's verdict: when the recorder
+// cannot start or the line cannot be computed, the function logs why.
+func (h *harness) startHandoverLog(t *testing.T) (log func(from time.Time, failed int)) {
+	t.Helper()
+	rec, err := h.tryRecorder(t, h.runName(t.Name()), siteName)
+	return func(from time.Time, failed int) {
+		t.Helper()
+		if err == nil {
+			stats := rec.handover(siteName, from, time.Now())
+			rec.stop()
+			if err = stats.err; err == nil {
+				t.Logf("measure: rollout test=%s %s failed=%d", t.Name(), stats, failed)
+				return
+			}
+		}
+		t.Logf("measure: rollout test=%s unavailable: %v", t.Name(), err)
+	}
 }
 
 // requireProbeInterval fails the test unless every live gateway pod's
