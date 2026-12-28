@@ -93,6 +93,17 @@ Set `CNI=cilium` on each of the three commands to use Cilium instead of the defa
 The name of the cluster is `cloud-dialin-<CNI>`.
 To run a part of the tests, use one of `test-restart`, `test-dataplane`, `test-controller`, `test-slices`, or `test-zones`.
 
+On GitHub, the workflow `.github/workflows/e2e.yml` runs `make test-e2e` once for each CNI that it selects.
+On a pull request, two labels select the CNIs.
+The label `e2e` selects kindnet.
+The label `e2e-cilium` selects Cilium.
+With both labels, the tests run with both CNIs.
+Adding one of the two labels starts a run.
+Each later commit to a labeled pull request runs the tests again.
+Without either label, the end-to-end tests do not run on a pull request.
+A commit to `main` runs the tests with kindnet when it changes one of the paths that the workflow lists.
+The weekly run uses both CNIs.
+
 `make test-stickiness` measures how a tunnel settles after its remote moves to another gateway server.
 It also measures how a tunnel recovers after packet loss between its remote and its gateway server.
 It prints its results in lines that start with `measure:`.
@@ -104,6 +115,15 @@ It prints its results in a line that starts with `measure:`.
 It fails when the peak is above half of the controller's memory limit.
 `make test-e2e` does not include this measurement.
 Run it on demand.
+
+`make test-measure` measures how a rollout of the gateway hands a site over from one gateway server to another.
+It also measures the lag of a node's data plane and a rollout during which a down node returns.
+It prints its results in lines that start with `measure:`.
+Set `E2E_MEASURE_TESTS=<pattern>` on the command line to run the measurements whose test names match the pattern.
+Set `E2E_MEASURE_ROUNDS=<n>` to change the number of rounds of each measurement.
+Set `E2E_MEASURE_DIR=<absolute directory>` to keep the raw events in that directory.
+`make test-e2e` does not include these measurements.
+Run them on demand.
 
 (develop-deploy)=
 ## Deploy to a cluster
