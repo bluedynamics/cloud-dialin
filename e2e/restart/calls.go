@@ -29,6 +29,7 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	"k8s.io/apimachinery/pkg/util/wait"
 
@@ -188,17 +189,19 @@ type failover struct {
 // The API shows a slice gone before that node has (K41), and until it has, a
 // call still connects to a gone pod with the pod's share of the backends: N
 // calls that answer in a row then say no more than (1/2)^N. So the helper
-// reads the node's backends from the node (startNodeBackends). It reads the
+// reads the node's backends from the node (newNodeBackends). It reads the
 // gone pods' addresses and starts the reader when it begins, while they are
 // still backends, and stops the reader when it returns: the reader costs
 // the node CPU. Per gone pod it logs the window as a measure: line, from
 // the poll that saw the pod's slice change to the strict bounds of the
-// node's drop (dropSpan). The window reads up to slicePoll shorter than one
-// from the API's change, and negative when the node was ahead of the poll
-// (C87).
+// node's drop (dropSpan). The poll stamps a change when its list has
+// returned, so the window reads up to slicePoll plus one list's time
+// shorter than one from the API's change, and negative when the node was
+// ahead of that stamp (C87).
 //
-// On a failure it logs the site's slices, status and backends while the fault
-// still holds, and returns the error; the caller ends the fault and fails.
+// On a failure, the reader's start among them, it logs the site's slices,
+// status and backends while the fault still holds, and returns the error;
+// the caller ends the fault and fails.
 func (h *harness) awaitFailover(t *testing.T, phase string, f failover) (settled time.Time, err error) {
 	t.Helper()
 	ctx := t.Context()
@@ -207,18 +210,17 @@ func (h *harness) awaitFailover(t *testing.T, phase string, f failover) (settled
 	if f.gone(&discoveryv1.EndpointSlice{}) {
 		what = "not ready"
 	}
-	addrs := make([]string, 0, len(f.nodes)) // of the gone pods
-	addrOf := make(map[string]string, len(f.nodes))
-	for _, node := range f.nodes {
-		pod := h.gatewayPodOn(t, node)
-		if pod.Status.PodIP == "" {
-			return time.Time{}, fmt.Errorf("%s: the gateway pod %s on %s has no address", phase, pod.Name, node)
-		}
-		addrOf[node] = pod.Status.PodIP
-		addrs = append(addrs, pod.Status.PodIP)
+	addrs, addrOf, err := h.gatewayAddrs(ctx, f.nodes) // of the gone pods
+	if err != nil {
+		h.logSite(ctx, t, f.site)
+		return time.Time{}, fmt.Errorf("%s: %w", phase, err)
 	}
 	began := time.Now()
-	backends := h.startNodeBackends(t, h.worker2, f.site)
+	backends, err := h.newNodeBackends(ctx, h.worker2, f.site)
+	if err != nil {
+		h.logSite(ctx, t, f.site)
+		return time.Time{}, fmt.Errorf("%s: %w", phase, err)
+	}
 	defer func() {
 		t.Helper()
 		ran := time.Since(began)
@@ -243,8 +245,8 @@ func (h *harness) awaitFailover(t *testing.T, phase string, f failover) (settled
 	spans, err := backends.awaitDropped(ctx, f.site, addrs, gone.Add(failoverNodeLimit))
 	if err != nil {
 		h.logSite(ctx, t, f.site)
-		return time.Time{}, fmt.Errorf("%s: the caller's node is not seen to drop the gone pods %s of %s within %s "+
-			"of the last slice being %s: %w", phase, strings.Join(addrs, ", "), f.site, failoverNodeLimit, what, err)
+		return time.Time{}, fmt.Errorf("%s: the node step (the caller's node must drop the gone pods %s of %s within %s "+
+			"of the last slice being %s): %w", phase, strings.Join(addrs, ", "), f.site, failoverNodeLimit, what, err)
 	}
 	dropped := time.Now()
 	t.Logf("%s: the caller's node %s holds none of the gone pods %s, %.1fs after the fault, %.1fs after the "+
@@ -252,8 +254,9 @@ func (h *harness) awaitFailover(t *testing.T, phase string, f failover) (settled
 		dropped.Sub(f.since).Seconds(), dropped.Sub(gone).Seconds(), what)
 	for _, node := range f.nodes {
 		span := spans[addrOf[node]]
-		t.Logf("measure: window test=%s phase=%s site=%s gone=%s ms=%d..%d", t.Name(), phase, f.site,
-			h.shortNode(node), span.lastWith.Sub(seen[node]).Milliseconds(),
+		// The phase's blanks would break the line's split into keys.
+		t.Logf("measure: window test=%s phase=%s site=%s gone=%s ms=%d..%d", t.Name(),
+			strings.ReplaceAll(phase, " ", "-"), f.site, h.shortNode(node), span.lastWith.Sub(seen[node]).Milliseconds(),
 			span.firstWithout.Sub(seen[node]).Milliseconds())
 	}
 
@@ -293,6 +296,35 @@ func (h *harness) awaitFailover(t *testing.T, phase string, f failover) (settled
 	t.Logf("%s: %d calls answered by body %v, %.1fs after the fault",
 		phase, f.calls, answered, time.Since(f.since).Seconds())
 	return settled, nil
+}
+
+// gatewayAddrs returns the addresses of the live gateway pods on nodes, in
+// the order of nodes and by node. A node without exactly one live gateway
+// pod, or whose pod has no address, is an error.
+func (h *harness) gatewayAddrs(ctx context.Context, nodes []string) (addrs []string, addrOf map[string]string,
+	err error) {
+	addrOf = make(map[string]string, len(nodes))
+	for _, node := range nodes {
+		pods, err := h.gatewayPods(ctx, node)
+		if err != nil {
+			return nil, nil, err
+		}
+		var live []corev1.Pod
+		for _, p := range pods {
+			if p.DeletionTimestamp == nil {
+				live = append(live, p)
+			}
+		}
+		switch {
+		case len(live) != 1:
+			return nil, nil, fmt.Errorf("%d live gateway pods on %s, want 1", len(live), node)
+		case live[0].Status.PodIP == "":
+			return nil, nil, fmt.Errorf("the gateway pod %s on %s has no address", live[0].Name, node)
+		}
+		addrOf[node] = live[0].Status.PodIP
+		addrs = append(addrs, live[0].Status.PodIP)
+	}
+	return addrs, addrOf, nil
 }
 
 // awaitSlicesGone is the slice step of awaitFailover. It lists f.site's

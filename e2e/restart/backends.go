@@ -124,6 +124,8 @@ wait "$job"`
 // plane holds for some Services, and keeps every change.
 type nodeBackends struct {
 	node, reader string
+	// pattern is the pattern of the lines of the dump that the loop keeps.
+	pattern string
 	// keys are the "<service>:<port name>" of the Services' ports.
 	keys []string
 	// frontends maps, for the Cilium reader, a port's frontend as the agent
@@ -165,8 +167,8 @@ func (h *harness) startNodeBackends(t *testing.T, node string, services ...strin
 	return n
 }
 
-// newNodeBackends starts the reader for startNodeBackends and returns the
-// error that it fails the test with.
+// newNodeBackends starts the reader of startNodeBackends and returns the
+// error instead of failing the test. The caller stops the reader.
 //
 // With Cilium, which replaces kube-proxy in the test cluster, the reader runs
 // in the agent's container on the node and reads the load-balancing map that
@@ -209,10 +211,13 @@ func (h *harness) newNodeBackends(ctx context.Context, node string, services ...
 		dump, pattern = "cilium-dbg bpf lb list", "^("+strings.Join(addrs, "|")+"):"
 	} else {
 		out, err := docker(ctx, "exec", node, "iptables-save", "-t", "nat")
-		if err != nil || !strings.Contains(string(out), ":KUBE-SERVICES ") {
+		if err != nil {
+			return nil, fmt.Errorf("the reader of %s's backends: docker exec %s iptables-save -t nat: %w: %.300q",
+				node, node, err, out)
+		}
+		if !strings.Contains(string(out), ":KUBE-SERVICES ") {
 			return nil, fmt.Errorf("no reader for the data plane of %s: the cluster has no DaemonSet cilium in "+
-				"kube-system, and the node's nat table has no chain KUBE-SERVICES of kube-proxy (iptables-save: %v)",
-				node, err)
+				"kube-system, and the node's nat table has no chain KUBE-SERVICES of kube-proxy", node)
 		}
 		n.reader = readerKubeProxy
 		// kube-proxy's comment on the jump to an endpoint's chain names the
@@ -222,6 +227,7 @@ func (h *harness) newNodeBackends(ctx context.Context, node string, services ...
 		pattern = `--comment "` + regexp.QuoteMeta(namespace) + "/(" + strings.Join(names, "|") +
 			`)(:[^ "]*)? -> .* -j KUBE-SEP-`
 	}
+	n.pattern = pattern
 
 	// The loop outlives the context of the test, which ends before the
 	// test's cleanups run; stop ends it.
@@ -273,7 +279,7 @@ func (h *harness) newNodeBackends(ctx context.Context, node string, services ...
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	return nil, fmt.Errorf("the reader of %s's backends (%s) gave no sample within %s (its loop: %v; the "+
-		"caller's context: %v); last failed sample: %q", node, n.reader, firstSampleLimit, n.ended, ctx.Err(),
+		"caller's context: %v); last failed sample: %.300q", node, n.reader, firstSampleLimit, n.ended, ctx.Err(),
 		n.lastFail)
 }
 
@@ -464,50 +470,92 @@ const dropPoll = 10 * time.Millisecond
 //
 // An address that no sample showed fails the wait once the others are gone:
 // the samples then say nothing about when the node dropped it, and a reader
-// that reads no backend at all would pass at once (C86). At the deadline,
+// that reads no backend at all would pass at once (C86). A reader whose loop
+// has ended fails the wait at once: no sample can follow. At the deadline,
 // or when ctx ends, the wait fails with the addresses that the node still
-// holds. Each error names the node and shows the newest sample, as read and
-// as the node printed it.
+// holds. If the newest sample then started more than blindLimit before, the
+// error leads with the reader instead, which has had no sample since, and
+// says why as far as the reader knows. Each error names the node and shows
+// the newest sample, as read and as the lines kept by the reader's pattern.
 func (n *nodeBackends) awaitDropped(ctx context.Context, service string, addrs []string,
 	deadline time.Time) (map[string]dropSpan, error) {
 	tick := time.NewTicker(dropPoll)
 	defer tick.Stop()
 	for {
+		// Once done is closed, ended and stopped no longer change.
+		loopEnded := false
+		select {
+		case <-n.done:
+			loopEnded = true
+		default:
+		}
 		n.mu.Lock()
 		spans, held, unseen := dropSpans(n.changed, service, addrs)
-		newest, ended, failed, lastFail := n.newest, n.ended, n.failed, n.lastFail
+		newest, ended, stopped, failed, lastFail := n.newest, n.ended, n.stopped, n.failed, n.lastFail
 		n.mu.Unlock()
-		// saw describes the newest sample, and why the reader may have
-		// missed what came after it.
-		saw := func() string {
-			s := fmt.Sprintf("the newest sample, read %s to %s: %s; as the node printed it: %q",
-				newest.start.Format("15:04:05.000"), newest.end.Format("15:04:05.000"),
-				describeBackends(newest.backends), newest.raw)
-			if ended != nil {
-				s += fmt.Sprintf("; %v", ended)
-			}
-			if failed > 0 {
-				s += fmt.Sprintf("; samples that could not be read: %d, the last one: %.300q", failed, lastFail)
-			}
-			return s
+		// loop says why the reader's loop ended; it is empty while the loop
+		// runs.
+		loop := ""
+		switch {
+		case ended != nil:
+			loop = ended.Error()
+		case loopEnded:
+			loop = "its loop was stopped at " + stopped.Format("15:04:05.000")
+		}
+		failures := ""
+		if failed > 0 {
+			failures = fmt.Sprintf("; samples that could not be read: %d, the last one: %.300q", failed, lastFail)
+		}
+		// read and content describe the newest sample.
+		read := fmt.Sprintf("read %s to %s", newest.start.Format("15:04:05.000"), newest.end.Format("15:04:05.000"))
+		content := func() string {
+			return fmt.Sprintf("%s; the lines kept by %#q: %q", describeBackends(newest.backends), n.pattern, newest.raw)
 		}
 		unseenToo := ""
 		if len(unseen) > 0 {
 			unseenToo = fmt.Sprintf(", and no sample showed %s", strings.Join(unseen, ", "))
+		}
+		// blind is the error of a reader that has had no sample since its
+		// newest one started; when says at which moment of the wait, if not
+		// at its loop's end.
+		blind := func(when string) error {
+			why := cmp.Or(loop, "its loop runs, and no read has ended since")
+			if loop == "" && failed > 0 {
+				why = "its loop runs"
+			}
+			return fmt.Errorf("the reader of %s's backends (%s) has had no sample since %s, for %d ms%s: %s%s; "+
+				"its newest sample, %s, shows %s as a backend of %s%s: %s", n.node, n.reader,
+				newest.start.Format("15:04:05.000"), time.Since(newest.start).Milliseconds(), when, why, failures,
+				read, strings.Join(held, ", "), service, unseenToo, content())
+		}
+		// saw describes the newest sample and the reader's state.
+		saw := func() string {
+			s := "the newest sample, " + read + ": " + content() + failures
+			if loop != "" {
+				s += "; " + loop
+			}
+			return s
 		}
 		switch {
 		case len(held) == 0 && len(unseen) == 0:
 			return spans, nil
 		case len(held) == 0:
 			return nil, fmt.Errorf("no sample of the reader of %s's backends (%s) showed %s as a backend of %s, "+
-				"so it cannot tell when the node dropped it (C86); %s", n.node, n.reader, strings.Join(unseen, ", "),
+				"so it cannot tell when the node dropped it; %s", n.node, n.reader, strings.Join(unseen, ", "),
 				service, saw())
+		case loopEnded:
+			return nil, blind("")
+		case !time.Now().Before(deadline) && time.Since(newest.start) > blindLimit:
+			return nil, blind(" at the deadline " + deadline.Format("15:04:05.000"))
 		case !time.Now().Before(deadline):
 			return nil, fmt.Errorf("%s still holds %s as a backend of %s at the deadline %s%s; %s", n.node,
 				strings.Join(held, ", "), service, deadline.Format("15:04:05.000"), unseenToo, saw())
 		}
 		select {
 		case <-ctx.Done():
+			if time.Since(newest.start) > blindLimit {
+				return nil, blind(fmt.Sprintf(" when the wait ends (%v)", context.Cause(ctx)))
+			}
 			return nil, fmt.Errorf("%s still holds %s as a backend of %s when the wait ends (%w)%s; %s", n.node,
 				strings.Join(held, ", "), service, context.Cause(ctx), unseenToo, saw())
 		case <-tick.C:

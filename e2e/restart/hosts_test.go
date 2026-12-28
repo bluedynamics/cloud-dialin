@@ -125,8 +125,9 @@ func TestTwoInterfacesSurviveAZone(t *testing.T) {
 	failPaused := h.failPaused(t, zoneB, func() { logHost(ctx, t, d) })
 	outage = true
 	paused := h.pauseNodes(t, zoneB...)
-	// C73's two steps: worker-3's slice of dual is gone within 15 s of the
-	// pause, and then the calls settle on wg0 within 5 s.
+	// The steps of C73 and C85: worker-3's slice of dual is gone within 15 s
+	// of the pause, the caller's node drops worker-3's pod within 3 s of
+	// that, and the calls settle on wg0 within 5 s of it.
 	_, err = h.awaitFailover(t, "zone outage", failover{
 		site: dualSiteName, url: dualURL, since: paused,
 		nodes: []string{h.worker3}, gone: sliceAbsent,
@@ -168,9 +169,10 @@ func TestCrosswiseHostsSurviveAZoneAndAHost(t *testing.T) {
 		}
 	})
 	paused := h.pauseNodes(t, zoneB...)
-	// C73's two steps: the slices of crosswise of worker-3 and worker-4 are
-	// gone within 15 s of the pause, and then the calls settle on the two
-	// interfaces left within 5 s of the later deletion and reach both.
+	// The steps of C73 and C85: the slices of crosswise of worker-3 and
+	// worker-4 are gone within 15 s of the pause, the caller's node drops
+	// their pods within 3 s of the later deletion, and the calls settle on
+	// the two interfaces left within 5 s of it and reach both.
 	_, err := h.awaitFailover(t, "zone outage", failover{
 		site: crosswiseSiteName, url: crosswiseURL, since: paused,
 		nodes: zoneB, gone: sliceAbsent,
@@ -184,9 +186,10 @@ func TestCrosswiseHostsSurviveAZoneAndAHost(t *testing.T) {
 	killContainer(t, e.name) // Review Focus 5
 	live = []*host{f}
 	t.Logf("host kill: %s killed %.1fs after the pause", e.name, killed.Sub(paused).Seconds())
-	// C73's two steps again: worker-1's slice of crosswise is not ready within
-	// 15 s of the kill, as its pod's probes of E's wg0 fail (K29), and then
-	// the calls settle on F's wg1 within 5 s.
+	// The steps again: worker-1's slice of crosswise is not ready within 15 s
+	// of the kill, as its pod's probes of E's wg0 fail (K29), the caller's
+	// node drops worker-1's pod within 3 s of that, and the calls settle on
+	// F's wg1 within 5 s of it.
 	_, err = h.awaitFailover(t, "host kill", failover{
 		site: crosswiseSiteName, url: crosswiseURL, since: killed,
 		nodes: []string{h.worker1}, gone: sliceNotReady,

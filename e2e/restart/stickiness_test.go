@@ -211,10 +211,10 @@ func addChange(list *[]string, v string) bool {
 // and worker-1's NodePort, both ways, until worker-1's pod has let go of
 // remote A, and heals then (C80). The loss outlasts the peer idle timeout on
 // purpose: a loss of exactly that long races the timer. Acme's calls must
-// settle on remote B within 20 s of the start, in the two steps of C73, the
-// pod must let go within 60 s, and acme must answer through remote A within
-// 240 s of the heal. The test prints the timings in a measure: line and
-// asserts that exactly one pod holds remote A in the end (C78).
+// settle on remote B within 20 s of the start, in the steps of C73 and C85,
+// the pod must let go within 60 s, and acme must answer through remote A
+// within 240 s of the heal. The test prints the timings in a measure: line
+// and asserts that exactly one pod holds remote A in the end (C78).
 func TestPacketLossLetsGoAndRecovers(t *testing.T) {
 	h := setup(t)
 	defer h.dumpIfFailed(t)
@@ -229,8 +229,9 @@ func TestPacketLossLetsGoAndRecovers(t *testing.T) {
 	defer heal()
 
 	// Worker-1's pod withdraws from acme once its prober finds remote A
-	// silent (K29); then the caller's node needs up to 5 s to drop the pod
-	// from the Service's backends (C73).
+	// silent (K29); then the caller's node may take 3 s to drop the pod from
+	// the Service's backends (C85), and the calls settle within 5 s of the
+	// withdrawal (C73).
 	settled, err := h.awaitFailover(t, "packet loss", failover{
 		site: siteName, url: siteURL, since: start,
 		nodes: []string{h.worker1}, gone: sliceNotReady,

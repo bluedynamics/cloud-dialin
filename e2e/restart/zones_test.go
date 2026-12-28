@@ -65,8 +65,8 @@ func TestZoneOutageKeepsRedundantSites(t *testing.T) {
 	outageStatus := h.startStatusWait(ctx, pausedAt, 30*time.Second, outageChecks...)
 	// Acme answers through remote A within 20 s of the pause: 15 s for the
 	// other pods to find worker-3's member dead and delete its slice, and 5 s
-	// for the caller's node to drop worker-3's pod from the Service's backends
-	// (C73).
+	// from then for the calls to settle (C73), of which the caller's node may
+	// take 3 s to drop worker-3's pod from the Service's backends (C85).
 	_, err := h.awaitFailover(t, "zone outage", failover{
 		site: siteName, url: siteURL, since: pausedAt,
 		nodes: []string{h.worker3}, gone: sliceAbsent,
