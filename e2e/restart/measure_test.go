@@ -445,7 +445,8 @@ const (
 // bounds are strict (see nodeSample): lo to the start of the last sample of
 // the node that showed the state before, hi to the end of the first sample
 // that shows the change. A change that the node does not show before the next
-// one fails the measurement.
+// one fails the measurement, and so does a round in which a watch of the API
+// listed again: the changes of that time carry the time of the list.
 //
 // E2E_MEASURE_LAG_PRECEDE_MS, when set, makes the test change a third slice
 // of the Service that many milliseconds before each measured change: a node
@@ -556,6 +557,10 @@ func TestMeasureDataplaneLag(t *testing.T) {
 
 	key := lagService + ":" + portHTTP
 	for i := range rounds {
+		if err := rec.apiWatched(marks[len(steps)*i], marks[len(steps)*(i+1)]); err != nil {
+			t.Errorf("no measure line for the lag's round %d: %v", i+1, err)
+			continue
+		}
 		var line strings.Builder
 		fmt.Fprintf(&line, "measure: lag round=%d precede_ms=%s", i+1, precedeText)
 		complete := true
@@ -633,8 +638,8 @@ type returningRound struct{ paused, returned, end time.Time }
 // A round ends when every peer of the five sites has answered a call, which
 // must happen within 240 s of the rollout's end (C93). That is all the test
 // asserts: it asserts nothing about a loss. A round whose time from the return
-// to its end the reader of the caller's node did not watch prints no line and
-// fails the measurement.
+// to its end the reader of the caller's node did not watch, or in which a
+// watch of the API listed again, prints no line and fails the measurement.
 func TestMeasureReturningNode(t *testing.T) {
 	rounds := measureRounds(t, 3)
 	h := setup(t)
@@ -728,10 +733,17 @@ func TestMeasureReturningNode(t *testing.T) {
 
 // logReturningRound prints the lines of round round of
 // TestMeasureReturningNode: the round's line returning-next, and the line of
-// each site of sites with the calls of its loop of loops.
+// each site of sites with the calls of its loop of loops. A round in whose
+// time from the return to its end a watch of the API listed again prints no
+// line and fails the measurement: the numbers of the lines come from the
+// watch.
 func (r *recorder) logReturningRound(t *testing.T, round int, rd returningRound, sites []returningSite,
 	loops []*callLoopRec) {
 	t.Helper()
+	if err := r.apiWatched(rd.returned, rd.end); err != nil {
+		t.Errorf("no measure lines for returning round=%d: %v", round, err)
+		return
+	}
 	t.Logf("measure: returning-next round=%d %s", round, r.nextTaken(rd))
 	for j, s := range sites {
 		r.logReturning(t, round, rd, s, loops[j])

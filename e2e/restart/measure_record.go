@@ -148,17 +148,30 @@ type recorder struct {
 	mu       sync.Mutex
 	api      []apiEvent
 	live     map[types.UID]apiEvent // the last event of every object that the API holds
+	relists  []relistSpan
 	events   []recEvent
 	followed map[string]bool // pod UIDs whose log and counters are followed
 	calls    []*callLoopRec
 }
 
+// relistSpan is a time in which a watch of the API did not run: from the
+// end of a watch to the list after which the next one started. The changes
+// of that time carry the time of the list. to is zero while no watch has
+// started again.
+type relistSpan struct {
+	what     string // "pods" or "slices"
+	from, to time.Time
+}
+
 // startRecorder starts a recorder for the Services services of the test's
 // namespace: the reader of the caller's node and the API watch, and with
 // E2E_MEASURE_DIR the text sources. The call loops are started apart, with
-// startCalls. A recorder that cannot start fails the test (C89), and so
-// does a source that fails later. The recorder stops when the test ends, or
-// earlier with stop.
+// startCalls. A recorder that cannot start fails the test (C89). Of the
+// sources that fail later, the reader of the caller's node fails the test
+// when the recorder stops; a watch of the API that ends lists again and
+// watches anew, and the numbers of a window that holds that time are not
+// computed (apiWatched); a text source that ends stays ended, and nothing
+// reports it. The recorder stops when the test ends, or earlier with stop.
 func (h *harness) startRecorder(t *testing.T, name string, services ...string) *recorder {
 	t.Helper()
 	r, err := h.newRecorder(t, name, h.startNodeBackends(t, h.worker2, services...), services)
@@ -174,7 +187,8 @@ func (h *harness) startRecorder(t *testing.T, name string, services ...string) *
 // node and starts no text source, whatever E2E_MEASURE_DIR says: the reader
 // of the caller's node keeps most of a core busy with Cilium, too much for
 // the whole time of a test of the gate. Its one source, the watch, starts
-// again by itself when it ends.
+// again by itself when it ends; handover returns an error for a window that
+// holds that time.
 func (h *harness) tryRecorder(t *testing.T) (*recorder, error) {
 	t.Helper()
 	return h.newRecorder(t, t.Name(), nil, nil)
@@ -366,20 +380,30 @@ func (r *recorder) watchAPI() error {
 }
 
 // watch lists, then watches from the list's resource version, and lists
-// again whenever the watch ends. It returns when the first watch runs.
+// again whenever the watch ends. It returns when the first watch runs. It
+// keeps the time from a watch's end to the list after which the next one
+// starts as a relistSpan: a change of that time carries the list's time.
 func (r *recorder) watch(what string, list func(context.Context) (string, error),
 	start func(context.Context, string) (watch.Interface, error), handle func(time.Time, watch.Event)) error {
 	ready := make(chan struct{})
 	r.wg.Go(func() {
 		first := true
+		lost := -1 // the index of the open span in r.relists; -1 while a watch runs
 		for r.ctx.Err() == nil {
 			rv, err := list(r.ctx)
+			listed := time.Now()
 			if err == nil {
 				var w watch.Interface
 				if w, err = start(r.ctx, rv); err == nil {
 					if first {
 						close(ready)
 						first = false
+					}
+					if lost >= 0 {
+						r.mu.Lock()
+						r.relists[lost].to = listed
+						r.mu.Unlock()
+						lost = -1
 					}
 					for e := range w.ResultChan() {
 						handle(time.Now(), e)
@@ -389,6 +413,12 @@ func (r *recorder) watch(what string, list func(context.Context) (string, error)
 			}
 			if r.ctx.Err() != nil {
 				return
+			}
+			if lost < 0 && !first {
+				r.mu.Lock()
+				lost = len(r.relists)
+				r.relists = append(r.relists, relistSpan{what: what, from: time.Now()})
+				r.mu.Unlock()
 			}
 			r.add(time.Now(), "api", "watch of the %s ended (%v), listing again", what, err)
 			time.Sleep(100 * time.Millisecond)
@@ -428,6 +458,30 @@ func (r *recorder) dropUnlisted(kind string, at time.Time, listed map[types.UID]
 		r.api = append(r.api, e)
 		delete(r.live, uid)
 	}
+}
+
+// apiWatched returns nil when the watches of the API ran through the whole
+// time from from to to. Otherwise it names the time in which one did not,
+// from the watch's end to the list after which the next one started: the
+// changes of that time carry the time of the list, so the watch's numbers
+// do not hold for a window that holds it.
+func (r *recorder) apiWatched(from, to time.Time) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, s := range r.relists {
+		if s.from.After(to) || !s.to.IsZero() && s.to.Before(from) {
+			continue
+		}
+		window := fmt.Sprintf("the window from %s to %s", from.Format("15:04:05.000"), to.Format("15:04:05.000"))
+		if s.to.IsZero() {
+			return fmt.Errorf("the watch of the %s ended at %s, in %s, and has not started again",
+				s.what, s.from.Format("15:04:05.000"), window)
+		}
+		return fmt.Errorf("the watch of the %s ended at %s and listed again at %s, in %s: the changes of that "+
+			"time carry the time of the list", s.what, s.from.Format("15:04:05.000"), s.to.Format("15:04:05.000"),
+			window)
+	}
+	return nil
 }
 
 // apiEvents returns the events of the watch in the order of their time.
@@ -816,11 +870,15 @@ type handoverStats struct {
 
 // handover computes how the gateway's pods were replaced from from to to,
 // and what that did to service, a Service with two servers. A recorder of
-// the API alone computes what the API shows. With a reader of the caller's
-// node, handover computes no numbers for a time that the reader did not
+// the API alone computes what the API shows. handover computes no numbers
+// for a time in which a watch of the API listed again (apiWatched), and,
+// with a reader of the caller's node, for a time that the reader did not
 // watch.
 func (r *recorder) handover(service string, from, to time.Time) handoverStats {
 	s := handoverStats{order: r.deleteOrder(from, to), nodeRead: r.node != nil}
+	if s.err = r.apiWatched(from, to); s.err != nil {
+		return s
+	}
 	s.apiGap, s.apiGapAt = r.apiGap(service, from, to)
 	if s.nodeRead {
 		if s.err = r.nodeWatched(service, portHTTP, from, to); s.err != nil {
