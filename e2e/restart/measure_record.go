@@ -629,6 +629,65 @@ func (r *recorder) apiGap(service string, from, to time.Time) (longest time.Dura
 	return longest, at
 }
 
+// bothDown returns the time from from to to in which neither of the gateway
+// nodes a and b, as shortNode names them, had a ready gateway pod in the
+// API: a pod whose Ready condition is true and that has no deletion
+// timestamp, as the rollout log counts them (rolloutState). Several such
+// times are added up.
+func (r *recorder) bothDown(a, b string, from, to time.Time) time.Duration {
+	var (
+		pods  = map[types.UID]apiEvent{}
+		since time.Time // when both nodes lost their ready pod; zero while one has one
+		total time.Duration
+	)
+	up := func(node string) bool {
+		for _, p := range pods {
+			if p.node == node && p.ready && !p.deleting {
+				return true
+			}
+		}
+		return false
+	}
+	// span adds the time without a ready pod on both nodes that ends at end.
+	span := func(end time.Time) {
+		if since.IsZero() {
+			return
+		}
+		start := since
+		if start.Before(from) {
+			start = from
+		}
+		if end.After(to) {
+			end = to
+		}
+		if end.After(start) {
+			total += end.Sub(start)
+		}
+	}
+	for _, e := range r.apiEvents() {
+		if e.kind != kindPod {
+			continue
+		}
+		if e.at.After(to) {
+			break
+		}
+		if e.gone() {
+			delete(pods, e.uid)
+		} else {
+			pods[e.uid] = e
+		}
+		switch down := !up(a) && !up(b); {
+		case !down:
+			span(e.at)
+			since = time.Time{}
+		case since.IsZero():
+			since = e.at
+		}
+	}
+	span(to)
+	return total
+}
+
 // nodeWatched returns nil when the numbers of nodeEmpty for the port port
 // of service hold from from to to: the reader of the caller's node reads
 // that port, its samples cover that time (see nodeBackends.watched), and at

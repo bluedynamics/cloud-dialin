@@ -580,3 +580,190 @@ func TestMeasureDataplaneLag(t *testing.T) {
 	}
 	rec.stop()
 }
+
+// returningSite is a site of TestMeasureReturningNode: its name, its port 80
+// as callers in the cluster reach it, its servers as shortNode names them,
+// and the bodies of its peers.
+type returningSite struct {
+	name, url string
+	servers   []string
+	bodies    []string
+}
+
+// returningRound holds the times of a round of TestMeasureReturningNode: the
+// pause of worker-4, its return, and the round's end, when every peer of the
+// five sites had answered.
+type returningRound struct{ paused, returned, end time.Time }
+
+// TestMeasureReturningNode measures what a rollout of the gateway's
+// DaemonSet costs a site whose two servers are a node that returns during the
+// rollout and the node that the rollout takes next (K42). Each of its
+// E2E_MEASURE_ROUNDS rounds (default 3) repeats TestRolloutWaitsForADownNode:
+// it freezes worker-4 with docker pause, waits up to 120 s until the API
+// shows worker-4's gateway pod with Ready false (K28), changes the probe
+// interval, to 4 s and back to 3 s in turn, waits 60 s, unpauses worker-4
+// (the return) and waits for the rollout's end. Besides acme and other it runs
+// the sites pair-w1, pair-w2 and pair-w3 (C92): site pair-w<N> has one remote
+// host whose interface wg0 dials worker-4 and whose wg1 dials worker-N, so
+// one of them has both its servers out when the rollout takes worker-N while
+// worker-4 has no ready pod. A call loop per site calls its port 80 every
+// 100 ms. Per round and site the test prints
+//
+//	measure: returning round=<i> site=<name> servers=<worker-4,worker-N> next=<node> next_after_ms=<n>
+//	    both_down_ms=<n> api_gap_ms=<n> node_empty_ms=<lo>..<hi> failed_pause=<n> failed_return=<n> calls=<n>
+//
+// on one line. next is the first node other than worker-4 whose gateway pod
+// the DaemonSet deleted after the return, and next_after_ms the time from the
+// return to that deletion. both_down_ms is the time from that deletion to the
+// round's end in which neither worker-4 nor next had a ready gateway pod
+// (bothDown). The three are "-" when the DaemonSet deleted no pod of another
+// node after the return. api_gap_ms is the longest time in which the API
+// showed no ready endpoint of the site, and node_empty_ms the bounds of the
+// longest time in which the caller's node held no backend of the site's port
+// http (nodeEmpty), both from the return to the round's end. failed_pause
+// counts the site's failed calls from the pause to the return, failed_return
+// those from the return to the round's end, and calls all of the site's calls
+// in the round. The pause costs calls of its own until worker-4's slices are
+// gone, which is the outage and not the rollout, so the two are counted apart
+// (C93).
+//
+// A round ends when every peer of the five sites has answered a call, which
+// must happen within 240 s of the rollout's end (C93). That is all the test
+// asserts: it asserts nothing about a loss. A round whose time from the return
+// to its end the reader of the caller's node did not watch prints no line and
+// fails the measurement.
+func TestMeasureReturningNode(t *testing.T) {
+	rounds := measureRounds(t, 3)
+	h := setup(t)
+	ctx := t.Context()
+	h.waitSiteSlices(t)
+	sites := make([]returningSite, 0, 5)
+	sites = append(sites,
+		returningSite{siteName, siteURL, h.shortNodes([]string{h.worker1, h.worker3}),
+			[]string{h.remoteA.body, h.remoteB.body}},
+		returningSite{otherSiteName, otherURL, h.shortNodes([]string{h.worker4}), []string{h.remoteC.body}})
+	// C92: per site pair-w<N> its host's letter, worker-N, and the tunnel
+	// addresses of wg0 and wg1.
+	for n, p := range []struct{ letter, node, wg0, wg1 string }{
+		{"g", h.worker1, "10.33.0.50", "10.33.0.51"},
+		{"h", h.worker2, "10.33.0.60", "10.33.0.61"},
+		{"i", h.worker3, "10.33.0.70", "10.33.0.71"},
+	} {
+		name := fmt.Sprintf("pair-w%d", n+1)
+		ho := newHost("dialin-remote-"+p.letter, "remote-"+p.letter,
+			newIface(t, "wg0", h.worker4, p.wg0, "120"),
+			newIface(t, "wg1", p.node, p.wg1, "121"))
+		h.addHostSite(t, name, ho)
+		sites = append(sites, returningSite{name, "http://" + name + "/", h.shortNodes([]string{h.worker4, p.node}),
+			[]string{ho.ifaceBody(ho.ifaces[0]), ho.ifaceBody(ho.ifaces[1])}})
+	}
+	names := make([]string, 0, len(sites))
+	for _, s := range sites {
+		names = append(names, s.name)
+	}
+	rec := h.startRecorder(t, h.runName("returning"), names...)
+	loops := make([]*callLoopRec, 0, len(sites))
+	for _, s := range sites {
+		loops = append(loops, rec.startCalls(s.name, s.url, "0.1"))
+	}
+	sleep(t, 5*time.Second)
+
+	failPaused := h.failPaused(t, []string{h.worker4})
+	interval := probeInterval
+	times := make([]returningRound, 0, rounds)
+	for i := 1; i <= rounds; i++ {
+		if interval == probeInterval {
+			interval = rolloutProbeInterval
+		} else {
+			interval = probeInterval
+		}
+		down := h.gatewayPodOn(t, h.worker4)
+		paused := rec.mark("returning %d: pause %s", i, h.shortNode(h.worker4))
+		h.pauseNodes(t, h.worker4)
+		notReady, err := h.waitPodNotReady(ctx, down, 120*time.Second)
+		if err != nil {
+			failPaused("returning round %d: %v", i, err)
+		}
+		rec.add(notReady, "test", "returning %d: the API shows pod %s with Ready false", i, down.Name)
+		rec.mark("returning %d: set the probe interval to %s", i, interval)
+		h.setProbeInterval(t, interval)
+		sleep(t, 60*time.Second) // as TestRolloutWaitsForADownNode
+		if err := unpauseNode(ctx, h.worker4); err != nil {
+			t.Fatal(err)
+		}
+		returned := rec.mark("returning %d: %s unpaused", i, h.shortNode(h.worker4))
+		if err := h.waitRollout(ctx); err != nil {
+			rec.stop()
+			h.dumpDiagnostics(t)
+			t.Fatal(err)
+		}
+		rolledOut := rec.mark("returning %d: rollout done", i)
+		// C93: the end state only.
+		for _, s := range sites {
+			for _, body := range s.bodies {
+				h.waitAnswer(t, s.url, body, time.Until(rolledOut.Add(240*time.Second)))
+			}
+		}
+		end := rec.mark("returning %d: every peer of the five sites answered", i)
+		t.Logf("returning %d: pod %s Ready false %.1fs after the pause, %s back %.1fs after the pause; rollout done "+
+			"%.1fs and every peer answered %.1fs after the return", i, down.Name, notReady.Sub(paused).Seconds(),
+			h.shortNode(h.worker4), returned.Sub(paused).Seconds(), rolledOut.Sub(returned).Seconds(),
+			end.Sub(returned).Seconds())
+		times = append(times, returningRound{paused: paused, returned: returned, end: end})
+	}
+	for _, c := range loops {
+		c.collect(rec)
+	}
+	for i, rd := range times {
+		for j, s := range sites {
+			rec.logReturning(t, i+1, rd, s, loops[j])
+		}
+	}
+	rec.stop()
+	for _, c := range loops {
+		logFailSpans(t, c)
+	}
+}
+
+// logReturning prints the line of site s in round round of
+// TestMeasureReturningNode, with the calls of its loop. A round whose time
+// from the return to its end the reader of the caller's node did not watch,
+// or in which the loop made no call in the pause or after the return, prints
+// no line and fails the measurement.
+func (r *recorder) logReturning(t *testing.T, round int, rd returningRound, s returningSite, calls *callLoopRec) {
+	t.Helper()
+	head := fmt.Sprintf("returning round=%d site=%s", round, s.name)
+	if err := r.nodeWatched(s.name, portHTTP, rd.returned, rd.end); err != nil {
+		t.Errorf("no measure line for %s: %v", head, err)
+		return
+	}
+	failedPause, pauseCalls, _ := calls.failedIn(rd.paused, rd.returned)
+	failedReturn, returnCalls, _ := calls.failedIn(rd.returned, rd.end)
+	if pauseCalls == 0 || returnCalls == 0 {
+		t.Errorf("no measure line for %s: the loop made %d calls in the pause and %d after the return", head,
+			pauseCalls, returnCalls)
+		return
+	}
+	gap, _ := r.apiGap(s.name, rd.returned, rd.end)
+	lo, hi := r.nodeEmpty(s.name, portHTTP, rd.returned, rd.end)
+	t.Logf("measure: %s servers=%s %s api_gap_ms=%d node_empty_ms=%d..%d failed_pause=%d failed_return=%d calls=%d",
+		head, strings.Join(s.servers, ","), r.nextTaken(rd), gap.Milliseconds(), lo.Milliseconds(), hi.Milliseconds(),
+		failedPause, failedReturn, pauseCalls+returnCalls)
+}
+
+// nextTaken returns the keys next, next_after_ms and both_down_ms of a round
+// of TestMeasureReturningNode: the first node other than worker-4 whose
+// gateway pod the DaemonSet deleted after the return, the time from the
+// return to that deletion, and the time from that deletion to the round's end
+// in which neither node had a ready gateway pod. Each is "-" when the
+// DaemonSet deleted no pod of another node after the return.
+func (r *recorder) nextTaken(rd returningRound) string {
+	worker4 := r.h.shortNode(r.h.worker4)
+	for _, d := range r.deletions(rd.returned, rd.end) {
+		if d.node != worker4 {
+			return fmt.Sprintf("next=%s next_after_ms=%d both_down_ms=%d", d.node, d.at.Sub(rd.returned).Milliseconds(),
+				r.bothDown(worker4, d.node, d.at, rd.end).Milliseconds())
+		}
+	}
+	return "next=- next_after_ms=- both_down_ms=-"
+}

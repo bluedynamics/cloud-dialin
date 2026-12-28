@@ -157,7 +157,7 @@ E2E_ZONE_TESTS = TestZone|TestRollout|TestTwoInterfaces|TestCrosswise
 E2E_STICKINESS_TESTS = TestMove|TestPacketLoss
 # The controller's memory at the capacity target; test-e2e leaves it out.
 E2E_MEMORY_TESTS = TestControllerMemory
-# The measurements of a rollout's hand-overs and of the data plane's lag; test-e2e leaves them out.
+# The measurements of a rollout's hand-overs, of the data plane's lag and of a returning node; test-e2e leaves them out.
 E2E_MEASURE_TESTS = TestMeasure
 
 # e2e-go-test loads the controller, the gateway and the remote image, which
@@ -204,7 +204,7 @@ test-controller-memory: kind lint-e2e docker-build docker-build-gateway e2e-remo
 # hand-over takes the second server, and E2E_MEASURE_LAG_PRECEDE_MS=<n> puts another change that long before
 # each change whose lag is measured.
 .PHONY: test-measure
-test-measure: kind lint-e2e docker-build docker-build-gateway e2e-remote-image ## Measure a rollout's hand-overs and the data plane's lag (on demand, not part of test-e2e) in the CNI=kindnet|cilium cluster; E2E_MEASURE_TESTS=<pattern> selects, E2E_MEASURE_ROUNDS=<n> sets the rounds, E2E_MEASURE_DIR=<absolute directory> keeps the raw events.
+test-measure: kind lint-e2e docker-build docker-build-gateway e2e-remote-image ## Measure a rollout's hand-overs, the data plane's lag and a returning node (on demand, not part of test-e2e) in the CNI=kindnet|cilium cluster; E2E_MEASURE_TESTS=<pattern> selects, E2E_MEASURE_ROUNDS=<n> sets the rounds, E2E_MEASURE_DIR=<absolute directory> keeps the raw events.
 	$(call e2e-go-test,$(E2E_MEASURE_TESTS),90m)
 
 .PHONY: test-e2e
