@@ -285,18 +285,32 @@ func orUnset[T any](p *T) string {
 func (h *harness) logCiliumConntrack(ctx context.Context, t *testing.T) {
 	t.Helper()
 	title := "cilium-dbg bpf ct list global on " + h.worker1 + ", remote A " + h.remoteA.ip
-	agents, err := h.cs.CoreV1().Pods("kube-system").List(ctx, metav1.ListOptions{
-		LabelSelector: "k8s-app=cilium",
-		FieldSelector: "spec.nodeName=" + h.worker1,
-	})
-	if err != nil || len(agents.Items) == 0 {
+	agent, err := h.ciliumAgent(ctx, h.worker1)
+	if err != nil {
 		logSection(t, title, "no Cilium agent found", err)
 		return
 	}
-	out, err := exec.CommandContext(ctx, "kubectl", "--context", "kind-"+h.cluster, "-n", "kube-system",
-		"exec", agents.Items[0].Name, "-c", "cilium-agent", "--",
-		"cilium-dbg", "bpf", "ct", "list", "global").CombinedOutput()
+	out, err := exec.CommandContext(ctx, agent[0],
+		append(agent[1:], "cilium-dbg", "bpf", "ct", "list", "global")...).CombinedOutput()
 	logSection(t, title, filterLines(out, h.remoteA.ip), err)
+}
+
+// ciliumAgent returns the kubectl exec prefix into the container cilium-agent
+// of the Cilium agent's pod on node: a command that follows it runs there.
+func (h *harness) ciliumAgent(ctx context.Context, node string) ([]string, error) {
+	agents, err := h.cs.CoreV1().Pods("kube-system").List(ctx, metav1.ListOptions{
+		LabelSelector: "k8s-app=cilium",
+		FieldSelector: "spec.nodeName=" + node,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list the Cilium agent's pods on %s: %w", node, err)
+	}
+	if len(agents.Items) == 0 {
+		return nil, fmt.Errorf("no pod of the Cilium agent on %s", node)
+	}
+	// The prefix as one types it: none of its parts holds a blank.
+	return strings.Fields(fmt.Sprintf("kubectl --context kind-%s -n kube-system exec %s -c cilium-agent --",
+		h.cluster, agents.Items[0].Name)), nil
 }
 
 // logCallerBackends is logSiteBackends for the site.
@@ -323,17 +337,12 @@ func (h *harness) logSiteBackends(ctx context.Context, t *testing.T, site string
 		return
 	}
 	title := "cilium-dbg service list on " + h.worker2 + ", Service " + site + " " + clusterIP
-	agents, err := h.cs.CoreV1().Pods("kube-system").List(ctx, metav1.ListOptions{
-		LabelSelector: "k8s-app=cilium",
-		FieldSelector: "spec.nodeName=" + h.worker2,
-	})
-	if err != nil || len(agents.Items) == 0 {
+	agent, err := h.ciliumAgent(ctx, h.worker2)
+	if err != nil {
 		logSection(t, title, "no Cilium agent found", err)
 		return
 	}
-	out, err := exec.CommandContext(ctx, "kubectl", "--context", "kind-"+h.cluster, "-n", "kube-system",
-		"exec", agents.Items[0].Name, "-c", "cilium-agent", "--",
-		"cilium-dbg", "service", "list").CombinedOutput()
+	out, err := exec.CommandContext(ctx, agent[0], append(agent[1:], "cilium-dbg", "service", "list")...).CombinedOutput()
 	logSection(t, title, serviceEntries(out, clusterIP), err)
 }
 
