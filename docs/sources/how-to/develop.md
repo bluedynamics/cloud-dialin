@@ -99,6 +99,8 @@ The label `e2e` selects kindnet.
 The label `e2e-cilium` selects Cilium.
 With both labels, the tests run with both CNIs.
 Adding one of the two labels starts a run.
+You need triage rights on the repository to add a label.
+Without them, ask the maintainer to add it.
 Each later commit to a labeled pull request runs the tests again.
 Without either label, the end-to-end tests do not run on a pull request.
 A commit to `main` runs the tests with kindnet when it changes one of the paths that the workflow lists.
