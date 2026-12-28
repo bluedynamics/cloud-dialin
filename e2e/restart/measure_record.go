@@ -260,8 +260,8 @@ func (r *recorder) mark(format string, args ...any) time.Time {
 }
 
 // stop collects the call loops, ends every source, logs how dense the
-// node's samples were, and writes the events file when there is one. A
-// second call does nothing.
+// node's samples were and how many of them failed, and writes the events
+// file when there is one. A second call does nothing.
 func (r *recorder) stop() {
 	r.once.Do(func() {
 		r.mu.Lock()
@@ -272,7 +272,11 @@ func (r *recorder) stop() {
 		}
 		r.end()
 		samples, longest := r.node.density()
-		r.t.Logf("measure: node samples=%d longest_ms=%d", samples, longest.Milliseconds())
+		failed, last := r.node.failures()
+		r.t.Logf("measure: node samples=%d failed=%d longest_ms=%d", samples, failed, longest.Milliseconds())
+		if failed > 0 {
+			r.t.Logf("measure: node: the last sample that could not be read: %.300q", last)
+		}
 		if err := r.node.failure(); err != nil {
 			r.problem("%v", err)
 		}
@@ -287,8 +291,8 @@ func (r *recorder) stop() {
 func (r *recorder) writeEvents() {
 	for _, s := range r.node.changes() {
 		since := "first sample"
-		if !s.prevEnd.IsZero() {
-			since = fmt.Sprintf("old state last seen %.0f ms before", ms(s.start.Sub(s.prevEnd)))
+		if !s.prevStart.IsZero() {
+			since = fmt.Sprintf("the last sample of the old state started %.0f ms before", ms(s.start.Sub(s.prevStart)))
 		}
 		r.add(s.start, "node", "%s (%s, sample took %.0f ms)", describeBackends(s.backends), since,
 			ms(s.end.Sub(s.start)))
@@ -581,12 +585,12 @@ func (r *recorder) serversAt(service string, at time.Time) []string {
 }
 
 // apiGap returns the longest time from from to to in which the API showed
-// no ready endpoint of service, and 0 when it always showed one.
-func (r *recorder) apiGap(service string, from, to time.Time) time.Duration {
+// no ready endpoint of service, and when that time began. Both are zero
+// when the API always showed one.
+func (r *recorder) apiGap(service string, from, to time.Time) (longest time.Duration, at time.Time) {
 	var (
-		longest time.Duration
-		ready   = map[types.UID]bool{}
-		since   time.Time // when the last ready endpoint left; zero while there is one
+		ready = map[types.UID]bool{}
+		since time.Time // when the last ready endpoint left; zero while there is one
 	)
 	// span counts a time without a ready endpoint that ends at end.
 	span := func(end time.Time) {
@@ -600,7 +604,9 @@ func (r *recorder) apiGap(service string, from, to time.Time) time.Duration {
 		if end.After(to) {
 			end = to
 		}
-		longest = max(longest, end.Sub(start))
+		if end.Sub(start) > longest {
+			longest, at = end.Sub(start), start
+		}
 	}
 	for _, e := range r.apiEvents() {
 		if e.kind != kindSlice || e.service != service {
@@ -620,17 +626,47 @@ func (r *recorder) apiGap(service string, from, to time.Time) time.Duration {
 		}
 	}
 	span(to)
-	return longest
+	return longest, at
+}
+
+// nodeWatched returns nil when the numbers of nodeEmpty for the port port
+// of service hold from from to to: the reader of the caller's node reads
+// that port, its samples cover that time (see nodeBackends.watched), and at
+// least one of them showed a backend. A reader that keeps no line of the
+// port shows it empty all the time, which a Service with a server never is.
+func (r *recorder) nodeWatched(service, port string, from, to time.Time) error {
+	key := service + ":" + port
+	if !r.node.reads(key) {
+		return fmt.Errorf("the reader of the caller's node does not read the port %s of %s", port, service)
+	}
+	if err := r.node.watched(from, to); err != nil {
+		return err
+	}
+	changes, newest := r.node.changes(), r.node.latest()
+	for i, c := range changes {
+		// The last sample that showed c started at lastStart.
+		lastStart := newest.start
+		if i+1 < len(changes) {
+			lastStart = changes[i+1].prevStart
+		}
+		if len(c.backends[key]) > 0 && !c.start.After(to) && !lastStart.Before(from) {
+			return nil
+		}
+	}
+	return fmt.Errorf("no sample of the caller's node showed a backend of %s from %s to %s: the reader keeps no "+
+		"line of that port, or the port had no backend in all that time", key, from.Format("15:04:05.000"),
+		to.Format("15:04:05.000"))
 }
 
 // nodeEmpty returns the longest time from from to to in which the caller's
-// node held no backend of the port port of service, as the bounds that the
-// samples give: at least lo, at most hi. Both are 0 when every sample
-// showed a backend.
+// node held no backend of the port port of service, as the strict bounds
+// that the samples give (see nodeSample): at least lo, at most hi. Both are
+// 0 when every sample showed a backend. The numbers hold only for a time
+// that the reader watched: see nodeWatched.
 func (r *recorder) nodeEmpty(service, port string, from, to time.Time) (lo, hi time.Duration) {
 	key := service + ":" + port
 	changes := r.node.changes()
-	newest := r.node.latest().end
+	newest := r.node.latest()
 	clip := func(at time.Time) time.Time {
 		if at.Before(from) {
 			return from
@@ -645,21 +681,25 @@ func (r *recorder) nodeEmpty(service, port string, from, to time.Time) (lo, hi t
 			i++
 			continue
 		}
-		// The node became empty between the last sample with a backend and
-		// this one. The reader's first sample has no sample before it.
-		intoLo, intoHi := changes[i].prevEnd, changes[i].end
+		// The node lost its last backend after the start of the last sample
+		// with one, and before the end of this sample. Before its first
+		// sample the reader knows nothing: the node may have been empty
+		// since from.
+		intoLo, intoHi := changes[i].prevStart, changes[i].end
 		if intoLo.IsZero() {
-			intoLo, intoHi = changes[i].start, changes[i].start
+			intoLo = from
 		}
-		// It stays empty until a later sample shows a backend, or as far as
-		// the reader has seen.
+		// It got a backend again after the start of the last sample without
+		// one, and before the end of the first sample with one. Without such
+		// a sample it was empty at least until the start of the newest
+		// sample, and it may be for the rest of the window.
 		next := i + 1
 		for next < len(changes) && len(changes[next].backends[key]) == 0 {
 			next++
 		}
-		outLo, outHi := newest, newest
+		outLo, outHi := newest.start, to
 		if next < len(changes) {
-			outLo, outHi = changes[next].prevEnd, changes[next].end
+			outLo, outHi = changes[next].prevStart, changes[next].end
 		}
 		if most := clip(outHi).Sub(clip(intoLo)); most > hi {
 			lo, hi = max(clip(outLo).Sub(clip(intoHi)), 0), most
@@ -671,7 +711,8 @@ func (r *recorder) nodeEmpty(service, port string, from, to time.Time) (lo, hi t
 
 // nodeShows returns the first sample of the caller's node that ended after
 // from, and not after to, by which the backends of key began to hold
-// address, or with held false ceased to hold it.
+// address, or with held false ceased to hold it. The node changed after the
+// sample's prevStart and before its end.
 func (r *recorder) nodeShows(key, address string, held bool, from, to time.Time) (nodeSample, bool) {
 	changes := r.node.changes()
 	for i := 1; i < len(changes); i++ {
@@ -697,24 +738,27 @@ type handoverStats struct {
 	// readiness of the new pod's own endpoint (K34), which is negative when
 	// the endpoint was ready first.
 	podReadyToDelete, podReadyToEndpoint time.Duration
-	// apiGap is the longest time in which the API showed no ready endpoint.
-	apiGap time.Duration
+	// apiGap is the longest time in which the API showed no ready endpoint,
+	// and apiGapAt when it began; both are zero without such a time.
+	apiGap   time.Duration
+	apiGapAt time.Time
 	// overlap is the time for which the new endpoint was ready before the
 	// old one left. It is not positive when there was a gap instead.
 	overlap time.Duration
-	// The bounds of the longest time in which the caller's node held no
-	// backend of the port http.
+	// The strict bounds of the longest time in which the caller's node held
+	// no backend of the port http.
 	nodeEmptyLo, nodeEmptyHi time.Duration
 	// err says why the numbers could not be computed.
 	err error
 }
 
 // handover computes how the gateway's pods were replaced from from to to,
-// and what that did to service, a Service with two servers.
+// and what that did to service, a Service with two servers. It computes no
+// numbers for a time that the reader of the caller's node did not watch.
 func (r *recorder) handover(service string, from, to time.Time) handoverStats {
-	s := handoverStats{order: r.deleteOrder(from, to), apiGap: r.apiGap(service, from, to)}
-	if !r.node.reads(service + ":" + portHTTP) {
-		s.err = fmt.Errorf("the reader of the caller's node does not read the port %s of %s", portHTTP, service)
+	s := handoverStats{order: r.deleteOrder(from, to)}
+	s.apiGap, s.apiGapAt = r.apiGap(service, from, to)
+	if s.err = r.nodeWatched(service, portHTTP, from, to); s.err != nil {
 		return s
 	}
 	s.nodeEmptyLo, s.nodeEmptyHi = r.nodeEmpty(service, portHTTP, from, to)
@@ -765,20 +809,25 @@ func (r *recorder) handover(service string, from, to time.Time) handoverStats {
 }
 
 // String prints the numbers as the keys of a measure: line. The nodes of
-// the order are abbreviated, "w4" for worker-4.
+// the order are abbreviated, "w4" for worker-4. gap_at is the local time of
+// day at which the API's longest gap began, so that a failed call can be
+// held against it (C95), and "-" without a gap.
 func (s handoverStats) String() string {
 	order := make([]string, 0, len(s.order))
 	for _, node := range s.order {
 		order = append(order, strings.Replace(node, "worker-", "w", 1))
 	}
-	overlap := "-"
+	gapAt, overlap := "-", "-"
+	if s.apiGap.Milliseconds() > 0 {
+		gapAt = s.apiGapAt.Local().Format("15:04:05.000")
+	}
 	if s.overlap > 0 {
 		overlap = strconv.FormatInt(s.overlap.Milliseconds(), 10)
 	}
 	return fmt.Sprintf("order=%s adjacent=%t pod_ready_to_delete_ms=%d pod_ready_to_endpoint_ms=%d api_gap_ms=%d "+
-		"overlap_ms=%s node_empty_ms=%d..%d", strings.Join(order, ","), s.adjacent,
-		s.podReadyToDelete.Milliseconds(), s.podReadyToEndpoint.Milliseconds(), s.apiGap.Milliseconds(), overlap,
-		s.nodeEmptyLo.Milliseconds(), s.nodeEmptyHi.Milliseconds())
+		"gap_at=%s overlap_ms=%s node_empty_ms=%d..%d", strings.Join(order, ","), s.adjacent,
+		s.podReadyToDelete.Milliseconds(), s.podReadyToEndpoint.Milliseconds(), s.apiGap.Milliseconds(), gapAt,
+		overlap, s.nodeEmptyLo.Milliseconds(), s.nodeEmptyHi.Milliseconds())
 }
 
 // --- the gateway pods ---

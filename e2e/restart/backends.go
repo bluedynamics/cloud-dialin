@@ -47,11 +47,18 @@ import (
 
 // nodeSample is one read of the backends that a node's data plane holds for
 // the Services of a reader.
+//
+// A read shows the node at one moment between its start and its end, and
+// nothing says which. So the bounds of a change are strict: the node took
+// the state of a sample after prevStart and before end. They rest on the two
+// stamps, which the loop takes on the node's clock right before and right
+// after the dump. That clock is the one machine's, the test's too, and it
+// must not step back. A state that came and went between two samples is not
+// seen at all.
 type nodeSample struct {
-	// prevEnd is when the last sample that showed the state before ended:
-	// a read that ended then still showed the old state, and the read that
-	// ended at end shows this one. It is zero in a reader's first sample.
-	prevEnd time.Time
+	// prevStart is when the last sample that showed the state before
+	// started. It is zero in a reader's first sample.
+	prevStart time.Time
 	// start and end are the node's clock before and after the read.
 	start, end time.Time
 	// backends holds, per "<service>:<port name>", the pod addresses that a
@@ -69,19 +76,31 @@ const (
 // firstSampleLimit is how long a reader may take to deliver its first sample.
 const firstSampleLimit = 30 * time.Second
 
+// samplePause is the pause of a reader's loop between two samples, in
+// seconds. Without it the Cilium reader, whose read is the costlier one,
+// keeps more than a core of the node busy.
+const samplePause = "0.02"
+
+// blindLimit is the longest time between the starts of two samples that
+// follow each other for which the reader still counts as watching. Two
+// samples are usually 30 to 60 ms apart. The times without a backend that a
+// hand-over's line reports are about half a second and longer; a time of
+// that length without a sample could hide one.
+const blindLimit = 250 * time.Millisecond
+
 // backendLoop runs where a node's data plane is read, until it is stopped
 // (see untilStopped). $1 is the command that dumps the data plane, $2 the
-// pattern of the lines to keep, $3 the pause between two samples, empty for
-// none. It prints one line per sample: the time before the dump, the time
-// after it, "ok" or "failed", and the kept lines, or after "failed" the
-// dump's output, joined by "|".
+// pattern of the lines to keep, $3 the pause between two samples. It prints
+// one line per sample: the time before the dump, the time after it, "ok" or
+// "failed", and the kept lines, or after "failed" the dump's output, joined
+// by "|".
 const backendLoop = `while :; do
   s=$EPOCHREALTIME
   if dump=$($1 2>&1); then st=ok; else st=failed; fi
   e=$EPOCHREALTIME
   if [ "$st" = ok ]; then dump=$(grep -E -- "$2" <<<"$dump"); fi
   echo "$s $e $st $(tr '\n' '|' <<<"$dump")"
-  if [ -n "$3" ]; then sleep "$3"; fi
+  sleep "$3"
 done`
 
 // untilStopped is the script that every loop of the harness in a node's
@@ -118,9 +137,16 @@ type nodeBackends struct {
 	newest   nodeSample
 	samples  int
 	longest  time.Duration // the longest time from one sample's start to the next one's
-	lastFail string        // the last sample that could not be read or parsed
+	blind    []blindSpan   // the times of more than blindLimit without a sample
+	failed   int           // the samples that could not be read or parsed
+	lastFail string        // the last of them
+	stopped  time.Time     // when stop was called; zero before
 	ended    error         // why the loop ended, unless stop ended it
 }
+
+// blindSpan is a time without a sample: from the start of one sample to the
+// start of the next one.
+type blindSpan struct{ from, to time.Time }
 
 // startNodeBackends starts a reader of the backends that node holds for the
 // Services services of the test's namespace, and returns when it has its
@@ -143,7 +169,7 @@ func (h *harness) startNodeBackends(t *testing.T, node string, services ...strin
 // in the agent's container on the node and reads the load-balancing map that
 // a connect is translated by. Otherwise it runs in the node's container and
 // reads kube-proxy's rules of the nat table: a port's chain has one jump per
-// endpoint.
+// endpoint. Both loops pause samplePause between two reads.
 func (h *harness) newNodeBackends(ctx context.Context, node string, services ...string) (*nodeBackends, error) {
 	n := &nodeBackends{
 		node: node, frontends: map[string]string{},
@@ -167,8 +193,8 @@ func (h *harness) newNodeBackends(ctx context.Context, node string, services ...
 	}
 
 	var (
-		agent                []string
-		dump, pattern, pause string
+		agent         []string
+		dump, pattern string
 	)
 	if h.cilium {
 		var err error
@@ -189,7 +215,7 @@ func (h *harness) newNodeBackends(ctx context.Context, node string, services ...
 		// kube-proxy's comment on the jump to an endpoint's chain names the
 		// port and the endpoint: "<namespace>/<service>:<port name> ->
 		// <address>:<port>".
-		dump, pause = "iptables-save -t nat", "0.02"
+		dump = "iptables-save -t nat"
 		pattern = `--comment "` + regexp.QuoteMeta(namespace) + "/(" + strings.Join(names, "|") +
 			`)(:[^ "]*)? -> .* -j KUBE-SEP-`
 	}
@@ -202,7 +228,7 @@ func (h *harness) newNodeBackends(ctx context.Context, node string, services ...
 		stderr bytes.Buffer
 		out    io.Reader
 	)
-	cmd, err := bashOn(loopCtx, node, agent, backendLoop, dump, pattern, pause)
+	cmd, err := bashOn(loopCtx, node, agent, backendLoop, dump, pattern, samplePause)
 	if err == nil {
 		cmd.Stderr = &stderr
 		out, err = cmd.StdoutPipe()
@@ -225,8 +251,11 @@ func (h *harness) newNodeBackends(ctx context.Context, node string, services ...
 		n.mu.Lock()
 		defer n.mu.Unlock()
 		if loopCtx.Err() == nil {
-			n.ended = fmt.Errorf("the reader of %s's backends ended: %v: %s", node, err,
-				strings.TrimSpace(stderr.String()))
+			why := cmp.Or(err, errors.New("exit status 0")).Error()
+			if text := strings.TrimSpace(stderr.String()); text != "" {
+				why += ": " + text
+			}
+			n.ended = fmt.Errorf("the loop of the reader of %s's backends ended by itself (%s)", node, why)
 		}
 	}()
 
@@ -290,26 +319,33 @@ func (n *nodeBackends) take(line string) {
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if n.samples > 0 && start.Sub(n.newest.start) > n.longest {
-		n.longest = start.Sub(n.newest.start)
+	if n.samples > 0 {
+		gap := start.Sub(n.newest.start)
+		n.longest = max(n.longest, gap)
+		if gap > blindLimit {
+			n.blind = append(n.blind, blindSpan{from: n.newest.start, to: start})
+		}
 	}
 	n.samples++
 	sample := nodeSample{start: start, end: end, backends: backends}
 	if n.samples == 1 {
 		n.changed = append(n.changed, sample)
 		close(n.first)
-	} else if sample.prevEnd = n.newest.prevEnd; !maps.EqualFunc(backends, n.newest.backends, slices.Equal) {
-		sample.prevEnd = n.newest.end
+	} else if sample.prevStart = n.newest.prevStart; !maps.EqualFunc(backends, n.newest.backends, slices.Equal) {
+		sample.prevStart = n.newest.start
 		n.changed = append(n.changed, sample)
 	}
 	n.newest = sample
 }
 
-// fail keeps a sample that could not be read or parsed. Such a sample shows
-// no state: it must not pass for a node without backends.
+// fail counts a sample that could not be read or parsed, and keeps it. Such
+// a sample shows no state: it must not pass for a node without backends, and
+// the time until the next sample that can be read is a time without a
+// sample.
 func (n *nodeBackends) fail(what string) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	n.failed++
 	n.lastFail = what
 }
 
@@ -402,11 +438,51 @@ func (n *nodeBackends) changes() []nodeSample {
 }
 
 // latest returns the sample read last. Its backends are those of the last
-// of changes; its end says until when the reader has seen them.
+// of changes; its start says until when the reader has seen them at least.
 func (n *nodeBackends) latest() nodeSample {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	return n.newest
+}
+
+// watched returns nil when the reader's samples cover the time from from to
+// to: its first sample is not later than from, and no two samples that
+// follow each other are more than blindLimit apart in that time, the newest
+// sample and to among them. Otherwise it says which time has no sample, and
+// why when the reader knows: its loop ended, or samples failed.
+func (n *nodeBackends) watched(from, to time.Time) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	why := ""
+	switch {
+	case n.ended != nil:
+		why = fmt.Sprintf(": %v", n.ended)
+	case n.failed > 0:
+		why = fmt.Sprintf(": samples that could not be read: %d, the last one: %.300q", n.failed, n.lastFail)
+	}
+	if first := n.changed[0].start; from.Before(first) {
+		return fmt.Errorf("the reader of %s's backends (%s) has its first sample at %s, %d ms after the window's start",
+			n.node, n.reader, first.Format("15:04:05.000"), first.Sub(from).Milliseconds())
+	}
+	// The time after the newest sample counts as far as the window goes.
+	worst, at := time.Duration(0), time.Time{}
+	for _, span := range append(slices.Clone(n.blind), blindSpan{from: n.newest.start, to: to}) {
+		begin, end := span.from, span.to
+		if begin.Before(from) {
+			begin = from
+		}
+		if end.After(to) {
+			end = to
+		}
+		if end.Sub(begin) > worst {
+			worst, at = end.Sub(begin), begin
+		}
+	}
+	if worst > blindLimit {
+		return fmt.Errorf("the reader of %s's backends (%s) has no sample for %d ms from %s%s", n.node, n.reader,
+			worst.Milliseconds(), at.Format("15:04:05.000"), why)
+	}
+	return nil
 }
 
 // reads reports whether the reader reads the port key,
@@ -414,11 +490,25 @@ func (n *nodeBackends) latest() nodeSample {
 func (n *nodeBackends) reads(key string) bool { return slices.Contains(n.keys, key) }
 
 // density returns how many samples the reader has, and the longest time
-// from one sample's start to the next one's.
+// from one sample's start to the next one's. The time since the newest
+// sample counts too, until now or until stop was called: a reader whose
+// samples ceased has a long one.
 func (n *nodeBackends) density() (samples int, longest time.Duration) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	return n.samples, n.longest
+	until := n.stopped
+	if until.IsZero() {
+		until = time.Now()
+	}
+	return n.samples, max(n.longest, until.Sub(n.newest.start))
+}
+
+// failures returns how many samples could not be read or parsed, and the
+// last of them.
+func (n *nodeBackends) failures() (failed int, last string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.failed, n.lastFail
 }
 
 // failure returns why the reader's loop ended, and nil while it runs or
@@ -432,6 +522,9 @@ func (n *nodeBackends) failure() error {
 // stop ends the reader and waits for its loop. A second call does nothing.
 func (n *nodeBackends) stop() {
 	n.once.Do(func() {
+		n.mu.Lock()
+		n.stopped = time.Now()
+		n.mu.Unlock()
 		n.cancel()
 		<-n.done
 	})

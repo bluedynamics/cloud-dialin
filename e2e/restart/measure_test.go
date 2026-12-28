@@ -45,7 +45,7 @@ import (
 // of the caller's node (see recorder). A round whose line cannot be computed
 // fails the measurement.
 //
-//	E2E_MEASURE_ROUNDS  the rounds of a measurement
+//	E2E_MEASURE_ROUNDS  the rounds of a measurement, at least 1
 //	E2E_MEASURE_DIR     a directory for the raw events of every source, one
 //	                    file per measurement
 
@@ -58,6 +58,18 @@ const (
 	// events.
 	measureDirEnv = "E2E_MEASURE_DIR"
 )
+
+// measureRounds returns the rounds of a measurement: E2E_MEASURE_ROUNDS,
+// def when it is unset. A value below 1 fails the measurement: it would
+// pass with nothing measured.
+func measureRounds(t *testing.T, def int) int {
+	t.Helper()
+	rounds := envInt(t, measureRoundsEnv, def)
+	if rounds < 1 {
+		t.Fatalf("%s=%d: a measurement needs at least 1 round", measureRoundsEnv, rounds)
+	}
+	return rounds
+}
 
 // measureDir returns the directory that E2E_MEASURE_DIR names, created, and
 // "" when the variable is not set.
@@ -104,7 +116,7 @@ func (h *harness) runName(kind string) string {
 // controller does not own that field. It is an experiment, not a setting of
 // the product.
 func TestMeasureRollout(t *testing.T) {
-	rounds := envInt(t, measureRoundsEnv, 3)
+	rounds := measureRounds(t, 3)
 	minReady := envInt(t, "E2E_MEASURE_MIN_READY", -1)
 	h := setup(t)
 	ctx := t.Context()
@@ -256,7 +268,7 @@ const (
 // TestMeasureRollout's. The controller and the update strategy are set back
 // when it ends.
 func TestMeasureHandover(t *testing.T) {
-	rounds := envInt(t, measureRoundsEnv, 3)
+	rounds := measureRounds(t, 3)
 	delay := time.Duration(envInt(t, "E2E_MEASURE_HANDOVER_DELAY_MS", 0)) * time.Millisecond
 	waitFor := os.Getenv("E2E_MEASURE_HANDOVER_WAIT")
 	if waitFor == "" {
@@ -429,16 +441,17 @@ const (
 //	measure: lag round=<i> precede_ms=<n|-> not_ready_ms=<lo>..<hi> ready_ms=<lo>..<hi>
 //	    deleted_ms=<lo>..<hi> created_ms=<lo>..<hi>
 //
-// on one line. The lag of a change counts from its watch event: lo to the end
-// of the last sample of the node that showed the state before, hi to the end
-// of the first sample that shows the change. A change that the node does not
-// show before the next one fails the measurement.
+// on one line. The lag of a change counts from its watch event, and its
+// bounds are strict (see nodeSample): lo to the start of the last sample of
+// the node that showed the state before, hi to the end of the first sample
+// that shows the change. A change that the node does not show before the next
+// one fails the measurement.
 //
 // E2E_MEASURE_LAG_PRECEDE_MS, when set, makes the test change a third slice
 // of the Service that many milliseconds before each measured change: a node
 // that applies changes at a limited rate has then just applied one.
 func TestMeasureDataplaneLag(t *testing.T) {
-	rounds := envInt(t, measureRoundsEnv, 10)
+	rounds := measureRounds(t, 10)
 	precede := time.Duration(envInt(t, "E2E_MEASURE_LAG_PRECEDE_MS", -1)) * time.Millisecond
 	h := newHarness(t)
 	ctx := t.Context()
@@ -558,7 +571,7 @@ func TestMeasureDataplaneLag(t *testing.T) {
 				complete = false
 				continue
 			}
-			fmt.Fprintf(&line, " %s=%d..%d", step.key, sample.prevEnd.Sub(event.at).Milliseconds(),
+			fmt.Fprintf(&line, " %s=%d..%d", step.key, sample.prevStart.Sub(event.at).Milliseconds(),
 				sample.end.Sub(event.at).Milliseconds())
 		}
 		if complete {
