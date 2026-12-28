@@ -177,16 +177,17 @@ func TestRolloutOfTheControllerLosesNoCall(t *testing.T) {
 	assert.Equal(t, before, h.gatewayPodUIDs(t), "the gateway pods' UIDs by node: the controller's restart replaces none")
 }
 
-// startHandoverLog starts a recorder of the API and of the caller's node for
-// acme. The function it returns logs, for the rollout since from, how the
-// rollout handed acme from one of its servers to the other, with the keys of
-// TestMeasureRollout's line and the number of acme's failed calls (C91): the
-// rollout log samples once a second and cannot show a time without a ready
-// endpoint. The line never changes the test's verdict: when the recorder
-// cannot start or the line cannot be computed, the function logs why.
+// startHandoverLog starts a recorder of the API. The function it returns
+// logs, for the rollout since from, how the rollout handed acme from one of
+// its servers to the other, with the keys of TestMeasureRollout's line and
+// the number of acme's failed calls (C91): the rollout log samples once a
+// second and cannot show a time without a ready endpoint. The test does not
+// read the caller's node, so the line's node_empty_ms has no value. The line
+// never changes the test's verdict: when the recorder cannot start or the
+// line cannot be computed, the function logs why.
 func (h *harness) startHandoverLog(t *testing.T) (log func(from time.Time, failed int)) {
 	t.Helper()
-	rec, err := h.tryRecorder(t, h.runName(t.Name()), siteName)
+	rec, err := h.tryRecorder(t)
 	return func(from time.Time, failed int) {
 		t.Helper()
 		if err == nil {

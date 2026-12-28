@@ -128,20 +128,22 @@ func (e apiEvent) gone() bool { return e.verb == verbDeleted }
 //	call   every call of a call loop in the caller pod, with its start, its
 //	       duration, its result and wget's error text
 //	test   what the test itself did
+//
+// A recorder of the API alone (see tryRecorder) has the source api and no
+// other.
 type recorder struct {
 	h    *harness
 	t    *testing.T
 	dir  string // of the events file; empty for none
 	name string
-	// strict makes a source's failure fail the test. A test that only logs
-	// its hand-over (C91) is not strict: it logs the failure and goes on.
-	strict bool
 
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 	once   sync.Once
-	node   *nodeBackends
+	// node is the reader of the caller's node. A recorder of the API alone
+	// (see tryRecorder) has none.
+	node *nodeBackends
 
 	mu       sync.Mutex
 	api      []apiEvent
@@ -163,24 +165,24 @@ func (h *harness) startRecorder(t *testing.T, name string, services ...string) *
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.strict = true
 	return r
 }
 
-// tryRecorder is startRecorder for a test whose verdict the recorder must
-// not change (C91): it returns the error instead of failing the test, and a
-// source that fails later is logged.
-func (h *harness) tryRecorder(t *testing.T, name string, services ...string) (*recorder, error) {
+// tryRecorder starts a recorder of the API alone, for a test that logs its
+// hand-over and whose verdict the recorder must not change (C91): it
+// returns the error instead of failing the test. Such a recorder reads no
+// node and starts no text source, whatever E2E_MEASURE_DIR says: the reader
+// of the caller's node keeps most of a core busy with Cilium, too much for
+// the whole time of a test of the gate. Its one source, the watch, starts
+// again by itself when it ends.
+func (h *harness) tryRecorder(t *testing.T) (*recorder, error) {
 	t.Helper()
-	node, err := h.newNodeBackends(t.Context(), h.worker2, services...)
-	if err != nil {
-		return nil, fmt.Errorf("start the recorder %s: %w", name, err)
-	}
-	return h.newRecorder(t, name, node, services)
+	return h.newRecorder(t, t.Name(), nil, nil)
 }
 
-// newRecorder starts a recorder with node, the reader of the caller's node.
-// When the recorder cannot start, it stops the reader too.
+// newRecorder starts a recorder with node, the reader of the caller's node,
+// or of the API alone when node is nil. When the recorder cannot start, it
+// stops the reader too.
 func (h *harness) newRecorder(t *testing.T, name string, node *nodeBackends, services []string) (*recorder, error) {
 	t.Helper()
 	// The sources outlive the context of the test, which ends before the
@@ -199,9 +201,11 @@ func (h *harness) newRecorder(t *testing.T, name string, node *nodeBackends, ser
 }
 
 func (r *recorder) start(ctx context.Context, services []string) error {
-	var err error
-	if r.dir, err = measureDir(); err != nil {
-		return err
+	if r.node != nil {
+		var err error
+		if r.dir, err = measureDir(); err != nil {
+			return err
+		}
 	}
 	if err := r.watchAPI(); err != nil {
 		return err
@@ -229,17 +233,9 @@ func (r *recorder) start(ctx context.Context, services []string) error {
 func (r *recorder) end() {
 	r.cancel()
 	r.wg.Wait()
-	r.node.stop()
-}
-
-// problem reports that a source failed.
-func (r *recorder) problem(format string, args ...any) {
-	r.t.Helper()
-	if r.strict {
-		r.t.Errorf(format, args...)
-		return
+	if r.node != nil {
+		r.node.stop()
 	}
-	r.t.Logf("measure: "+format, args...)
 }
 
 // add keeps a line for the events file.
@@ -259,9 +255,10 @@ func (r *recorder) mark(format string, args ...any) time.Time {
 	return now
 }
 
-// stop collects the call loops, ends every source, logs how dense the
-// node's samples were and how many of them failed, and writes the events
-// file when there is one. A second call does nothing.
+// stop collects the call loops and ends every source. With a reader of the
+// caller's node it logs how dense the node's samples were and how many of
+// them failed, fails the test when the reader's loop ended by itself, and
+// writes the events file when there is one. A second call does nothing.
 func (r *recorder) stop() {
 	r.once.Do(func() {
 		r.mu.Lock()
@@ -271,6 +268,9 @@ func (r *recorder) stop() {
 			c.collect(r)
 		}
 		r.end()
+		if r.node == nil {
+			return
+		}
 		samples, longest := r.node.density()
 		failed, last := r.node.failures()
 		r.t.Logf("measure: node samples=%d failed=%d longest_ms=%d", samples, failed, longest.Milliseconds())
@@ -278,7 +278,7 @@ func (r *recorder) stop() {
 			r.t.Logf("measure: node: the last sample that could not be read: %.300q", last)
 		}
 		if err := r.node.failure(); err != nil {
-			r.problem("%v", err)
+			r.t.Error(err)
 		}
 		if r.dir != "" {
 			r.writeEvents()
@@ -306,7 +306,7 @@ func (r *recorder) writeEvents() {
 	}
 	path := filepath.Join(r.dir, r.name+".events.log")
 	if err := os.WriteFile(path, []byte(b.String()), 0o600); err != nil {
-		r.problem("write the events: %v", err)
+		r.t.Errorf("write the events: %v", err)
 		return
 	}
 	r.t.Logf("measure: %d events in %s", len(r.events), path)
@@ -745,23 +745,29 @@ type handoverStats struct {
 	// overlap is the time for which the new endpoint was ready before the
 	// old one left. It is not positive when there was a gap instead.
 	overlap time.Duration
-	// The strict bounds of the longest time in which the caller's node held
-	// no backend of the port http.
+	// nodeRead says that the recorder reads the caller's node. Then the two
+	// numbers after it are the strict bounds of the longest time in which
+	// the node held no backend of the port http.
+	nodeRead                 bool
 	nodeEmptyLo, nodeEmptyHi time.Duration
 	// err says why the numbers could not be computed.
 	err error
 }
 
 // handover computes how the gateway's pods were replaced from from to to,
-// and what that did to service, a Service with two servers. It computes no
-// numbers for a time that the reader of the caller's node did not watch.
+// and what that did to service, a Service with two servers. A recorder of
+// the API alone computes what the API shows. With a reader of the caller's
+// node, handover computes no numbers for a time that the reader did not
+// watch.
 func (r *recorder) handover(service string, from, to time.Time) handoverStats {
-	s := handoverStats{order: r.deleteOrder(from, to)}
+	s := handoverStats{order: r.deleteOrder(from, to), nodeRead: r.node != nil}
 	s.apiGap, s.apiGapAt = r.apiGap(service, from, to)
-	if s.err = r.nodeWatched(service, portHTTP, from, to); s.err != nil {
-		return s
+	if s.nodeRead {
+		if s.err = r.nodeWatched(service, portHTTP, from, to); s.err != nil {
+			return s
+		}
+		s.nodeEmptyLo, s.nodeEmptyHi = r.nodeEmpty(service, portHTTP, from, to)
 	}
-	s.nodeEmptyLo, s.nodeEmptyHi = r.nodeEmpty(service, portHTTP, from, to)
 	servers := r.serversAt(service, from)
 	if len(servers) != 2 {
 		s.err = fmt.Errorf("%s has the servers %v when the window starts, want two", service, servers)
@@ -811,23 +817,27 @@ func (r *recorder) handover(service string, from, to time.Time) handoverStats {
 // String prints the numbers as the keys of a measure: line. The nodes of
 // the order are abbreviated, "w4" for worker-4. gap_at is the local time of
 // day at which the API's longest gap began, so that a failed call can be
-// held against it (C95), and "-" without a gap.
+// held against it (C95), and "-" without a gap. node_empty_ms is "-" when
+// the recorder does not read the caller's node.
 func (s handoverStats) String() string {
 	order := make([]string, 0, len(s.order))
 	for _, node := range s.order {
 		order = append(order, strings.Replace(node, "worker-", "w", 1))
 	}
-	gapAt, overlap := "-", "-"
+	gapAt, overlap, nodeEmpty := "-", "-", "-"
 	if s.apiGap.Milliseconds() > 0 {
 		gapAt = s.apiGapAt.Local().Format("15:04:05.000")
 	}
 	if s.overlap > 0 {
 		overlap = strconv.FormatInt(s.overlap.Milliseconds(), 10)
 	}
+	if s.nodeRead {
+		nodeEmpty = fmt.Sprintf("%d..%d", s.nodeEmptyLo.Milliseconds(), s.nodeEmptyHi.Milliseconds())
+	}
 	return fmt.Sprintf("order=%s adjacent=%t pod_ready_to_delete_ms=%d pod_ready_to_endpoint_ms=%d api_gap_ms=%d "+
-		"gap_at=%s overlap_ms=%s node_empty_ms=%d..%d", strings.Join(order, ","), s.adjacent,
+		"gap_at=%s overlap_ms=%s node_empty_ms=%s", strings.Join(order, ","), s.adjacent,
 		s.podReadyToDelete.Milliseconds(), s.podReadyToEndpoint.Milliseconds(), s.apiGap.Milliseconds(), gapAt,
-		overlap, s.nodeEmptyLo.Milliseconds(), s.nodeEmptyHi.Milliseconds())
+		overlap, nodeEmpty)
 }
 
 // --- the gateway pods ---
@@ -1102,7 +1112,7 @@ func (c *callLoopRec) collect(r *recorder) {
 	defer cancel()
 	log, err := r.h.inCaller(ctx, "sh", "-c", stopCallLoop, "sh", c.dir)
 	if err != nil {
-		r.problem("stop the calls %s: %v", c.label, err)
+		r.t.Errorf("stop the calls %s: %v", c.label, err)
 		return
 	}
 	for line := range strings.Lines(log) {

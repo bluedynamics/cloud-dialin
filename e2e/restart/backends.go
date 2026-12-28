@@ -162,8 +162,8 @@ func (h *harness) startNodeBackends(t *testing.T, node string, services ...strin
 	return n
 }
 
-// newNodeBackends is startNodeBackends for a caller that goes on without a
-// reader: it returns the error, and the caller stops the reader.
+// newNodeBackends starts the reader for startNodeBackends and returns the
+// error that it fails the test with.
 //
 // With Cilium, which replaces kube-proxy in the test cluster, the reader runs
 // in the agent's container on the node and reads the load-balancing map that
