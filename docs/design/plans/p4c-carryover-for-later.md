@@ -20,6 +20,7 @@ The numbers and the timelines are in the [results](../milestones/2026-12-m4c-e2e
    Three of four rollouts lost calls at the moment the DaemonSet took the site's second server: see [the finding](../milestones/2026-12-m4c-e2e.md#on-cilium-a-rollout-of-the-gateway-pods-loses-calls-to-a-site-with-two-servers).
    No run on kindnet lost a call to that site.
    Four runs on kindnet showed samples without a ready endpoint of the site at that moment, as two of the failed runs on Cilium did.
+   On Cilium, the one rollout that lost no call showed the same samples at that moment as one of the three that lost calls.
    `TestRolloutLosesNoCall` and `TestRolloutWaitsForADownNode` assert no failed call and fail on Cilium.
    Not established: the cause, and why kindnet lost no call in that state.
    One candidate is the time between a new pod's Ready and the readiness of its endpoint for the site.
