@@ -137,7 +137,7 @@ These would make it a failure even if it technically works:
   keys, and the old pod's next probe pulls the remote back.
 - **Conventions:**
   kubebuilder v4, domain `bluedynamics.eu`, Go 1.27, testify, envtest,
-  Chainsaw E2E on kind, goreleaser, Helm chart in `charts/`, golangci-lint,
+  Go E2E tests on kind, goreleaser, Helm chart in `charts/`, golangci-lint,
   GitHub Actions, Sphinx docs (Diátaxis, Vale).
 - **License:** Apache-2.0.
 
@@ -1155,16 +1155,48 @@ Three layers, each used for what only it can prove.
   tunnels back within one keepalive interval, and without the takeover it
   does not; a container that restarts in place never leaves two slices for
   its pod; two slices that name one pod lose no call.
-- **E2E (Chainsaw on kind), plan 4c:** stopping both nodes of a zone keeps
-  zone-redundant sites working and flags the others; a rollout causes no
-  failed calls for multi-server sites. Two stickiness scenarios measure
-  instead of asserting a target: a peer moved live with `wg set …
-  endpoint` (expected: pulled back to its server with a bounded number of
-  endpoint changes) and moved by restarting its interface (expected:
-  settles on the new server with one endpoint change); and 45 s of packet
-  loss between a peer and its server (records how long the tunnel needs
-  after the path heals). A small probe binary drives the network checks so
-  Chainsaw only handles Kubernetes state.
+- **E2E scenarios (Go tests on kind), plan 4c:** more tests in the same
+  package, listed here by make target. There is no probe binary: the Go
+  harness drives the network checks. The runs, their numbers and the
+  findings are in the
+  [plan 4c results](../milestones/2026-12-m4c-e2e.md).
+  - `make test-zones`, part of `make test-e2e`: pausing both nodes of a
+    zone keeps a zone-redundant site working and flags the others; a
+    rollout of the gateway pods, a rollout that waits for a paused node,
+    and a rollout of the controller, each under calls and with the
+    expectation of no failed call for a site with two servers; one remote
+    host with two WireGuard interfaces that loses a zone; two such hosts
+    crosswise over the zones that lose a zone and then one host. Every
+    failover is checked in two steps: the server's slice of the site is
+    gone or not ready within 15 s of the fault, and then calls in a row
+    answer from the servers that are left within 5 s. Result: all pass
+    with kindnet. With Cilium the two rollouts of the gateway pods lost
+    calls to the site with two servers (5 to 19 calls in three of four
+    rollouts), and the crosswise test lost one call in one of two runs.
+  - `make test-stickiness`, on demand: three tests that measure instead
+    of asserting a target. They assert the end state only: the site
+    answers through the peer again within 240 s, and exactly one pod
+    holds it. The two moves are sampled every 2 s. One line of result
+    each, from the runs with both CNIs:
+    - A peer moved live with `wg set … endpoint` (expected: pulled back
+      to its server with a bounded number of endpoint changes): back at
+      its server within one sample, no failed call.
+    - A peer moved by restarting its interface (expected: settles on the
+      new server with one endpoint change): the remote's endpoint changed
+      once, the new pod held the peer within one sample, the old pod let
+      go 46 s to 48 s after the move, and 4 to 6 calls failed.
+      `dialin_peer_endpoint_changes_total` read 0, because it counts per
+      pod.
+    - Packet loss between a peer and its server until the pod lets go of
+      the peer, which took 45 s to 47 s (records how long the tunnel
+      needs after the path heals): the site's calls settled on its other
+      peer after 7 s to 10 s, and the tunnel was back 3.2 s to 77.1 s
+      after the path healed.
+  - `make test-controller-memory`, on demand, with kindnet only: the
+    controller's working set with 500 sites, 1500 peers and 1500 ports
+    and no remote, against a bound of half the chart's memory limit. The
+    peak was 52.9 MiB to 65.2 MiB in six runs, and the chart's limit
+    became 192Mi.
 
 ### Packaging and project
 
@@ -1291,6 +1323,22 @@ why write access to slices is a sensitive permission (CVE-2021-25740).
     datapath runs weekly, on request and before every release.
   - The repository goes public before the first CI run on GitHub, without
     announcement; the packages on ghcr.io are public too.
+- On 2026-12-23, for
+  [plan 4c](../plans/2026-12-23-p4c-e2e.md#decided-by-the-maintainer-on-2026-12-23):
+  - Go, not Chainsaw: the Chainsaw suite that "Testing" described becomes
+    Go tests in the package `e2e/restart`, because the Go harness covers
+    the scenarios. There is no probe binary.
+  - The remote layouts of the maintainer's use case become scenarios and a
+    how-to. The service runs on the remote host. One host has two
+    WireGuard interfaces, each with its own key and peer, `Table = off`
+    and source policy routing, and `AllowedIPs` set to the gateway's
+    tunnel address. The stronger layout has two such hosts crosswise over
+    the zones. Each interface dials one gateway server's address.
+  - The chart gets no cert-manager capability check.
+  - The ServiceMonitor keeps `bearerTokenFile`; it changes only if it
+    causes trouble.
+  - Plan 4c is executed without a review of the plan first; its calls are
+    checked with the pull request.
 
 ## Calls made while designing (please check)
 
@@ -1685,6 +1733,12 @@ fields.
    Decide with data from the stickiness E2E scenarios (plan 4c) and the
    `dialin_peer_endpoint_changes_total` and `dialin_peer_released_total`
    metrics.
+
+   *Data (plan 4c):* the measurements are in the
+   [plan 4c results](../milestones/2026-12-m4c-e2e.md#data-for-risk-6).
+   They cover a live move, a move by interface restart, and packet loss
+   until a pod lets go. They do not cover the two cases that the
+   initiation gate leaves open (see below). The decision is still open.
 
    *What the initiation gate changes (plan 2):* for a remote that moves to
    another server by restarting its interface, the gate closes one way of
