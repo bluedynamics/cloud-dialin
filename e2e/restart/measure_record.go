@@ -629,26 +629,27 @@ func (r *recorder) apiGap(service string, from, to time.Time) (longest time.Dura
 	return longest, at
 }
 
-// bothDown returns the time from from to to in which neither of the gateway
-// nodes a and b, as shortNode names them, had a ready gateway pod in the
+// noneReady returns the time from from to to in which none of the gateway
+// nodes servers, as shortNode names them, had a ready gateway pod in the
 // API: a pod whose Ready condition is true and that has no deletion
-// timestamp, as the rollout log counts them (rolloutState). Several such
-// times are added up.
-func (r *recorder) bothDown(a, b string, from, to time.Time) time.Duration {
+// timestamp, as the rollout log counts them (rolloutState). For one node it
+// is that node's time without a ready pod. Several such times are added up.
+func (r *recorder) noneReady(servers []string, from, to time.Time) time.Duration {
 	var (
 		pods  = map[types.UID]apiEvent{}
-		since time.Time // when both nodes lost their ready pod; zero while one has one
+		since time.Time // when the last of the nodes lost its ready pod; zero while one has one
 		total time.Duration
 	)
-	up := func(node string) bool {
+	up := func() bool {
 		for _, p := range pods {
-			if p.node == node && p.ready && !p.deleting {
+			if slices.Contains(servers, p.node) && p.ready && !p.deleting {
 				return true
 			}
 		}
 		return false
 	}
-	// span adds the time without a ready pod on both nodes that ends at end.
+	// span adds the time without a ready pod on any of the nodes that ends at
+	// end.
 	span := func(end time.Time) {
 		if since.IsZero() {
 			return
@@ -676,7 +677,7 @@ func (r *recorder) bothDown(a, b string, from, to time.Time) time.Duration {
 		} else {
 			pods[e.uid] = e
 		}
-		switch down := !up(a) && !up(b); {
+		switch down := !up(); {
 		case !down:
 			span(e.at)
 			since = time.Time{}

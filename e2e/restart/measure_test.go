@@ -607,25 +607,28 @@ type returningRound struct{ paused, returned, end time.Time }
 // host whose interface wg0 dials worker-4 and whose wg1 dials worker-N, so
 // one of them has both its servers out when the rollout takes worker-N while
 // worker-4 has no ready pod. A call loop per site calls its port 80 every
-// 100 ms. Per round and site the test prints
+// 100 ms. Per round the test prints
 //
-//	measure: returning round=<i> site=<name> servers=<worker-4,worker-N> next=<node> next_after_ms=<n>
-//	    both_down_ms=<n> api_gap_ms=<n> node_empty_ms=<lo>..<hi> failed_pause=<n> failed_return=<n> calls=<n>
+//	measure: returning-next round=<i> next=<worker-N|-> next_after_ms=<n|->
 //
-// on one line. next is the first node other than worker-4 whose gateway pod
-// the DaemonSet deleted after the return, and next_after_ms the time from the
-// return to that deletion. both_down_ms is the time from that deletion to the
-// round's end in which neither worker-4 nor next had a ready gateway pod
-// (bothDown). The three are "-" when the DaemonSet deleted no pod of another
-// node after the return. api_gap_ms is the longest time in which the API
-// showed no ready endpoint of the site, and node_empty_ms the bounds of the
-// longest time in which the caller's node held no backend of the site's port
-// http (nodeEmpty), both from the return to the round's end. failed_pause
-// counts the site's failed calls from the pause to the return, failed_return
-// those from the return to the round's end, and calls all of the site's calls
-// in the round. The pause costs calls of its own until worker-4's slices are
-// gone, which is the outage and not the rollout, so the two are counted apart
-// (C93).
+// next is the first node other than worker-4 whose gateway pod the
+// DaemonSet deleted after the return, and next_after_ms the time from the
+// return to that deletion. Both are "-" when the DaemonSet deleted no pod of
+// another node before the round's end. Per round and site it prints
+//
+//	measure: returning round=<i> site=<name> servers=<worker-N,..> both_down_ms=<n> api_gap_ms=<n>
+//	    node_empty_ms=<lo>..<hi> failed_pause=<n> failed_return=<n> calls=<n>
+//
+// on one line, with the site's own numbers. both_down_ms is the time in which
+// none of the site's servers had a ready gateway pod (noneReady), api_gap_ms
+// the longest time in which the API showed no ready endpoint of the site, and
+// node_empty_ms the bounds of the longest time in which the caller's node held
+// no backend of the site's port http (nodeEmpty), all three from the return
+// to the round's end. failed_pause counts the site's failed calls from the
+// pause to the return, failed_return those from the return to the round's
+// end, and calls all of the site's calls in the round. The pause costs calls
+// of its own until worker-4's slices are gone, which is the outage and not the
+// rollout, so the two are counted apart (C93).
 //
 // A round ends when every peer of the five sites has answered a call, which
 // must happen within 240 s of the rollout's end (C93). That is all the test
@@ -715,13 +718,23 @@ func TestMeasureReturningNode(t *testing.T) {
 		c.collect(rec)
 	}
 	for i, rd := range times {
-		for j, s := range sites {
-			rec.logReturning(t, i+1, rd, s, loops[j])
-		}
+		rec.logReturningRound(t, i+1, rd, sites, loops)
 	}
 	rec.stop()
 	for _, c := range loops {
 		logFailSpans(t, c)
+	}
+}
+
+// logReturningRound prints the lines of round round of
+// TestMeasureReturningNode: the round's line returning-next, and the line of
+// each site of sites with the calls of its loop of loops.
+func (r *recorder) logReturningRound(t *testing.T, round int, rd returningRound, sites []returningSite,
+	loops []*callLoopRec) {
+	t.Helper()
+	t.Logf("measure: returning-next round=%d %s", round, r.nextTaken(rd))
+	for j, s := range sites {
+		r.logReturning(t, round, rd, s, loops[j])
 	}
 }
 
@@ -744,26 +757,25 @@ func (r *recorder) logReturning(t *testing.T, round int, rd returningRound, s re
 			pauseCalls, returnCalls)
 		return
 	}
+	down := r.noneReady(s.servers, rd.returned, rd.end)
 	gap, _ := r.apiGap(s.name, rd.returned, rd.end)
 	lo, hi := r.nodeEmpty(s.name, portHTTP, rd.returned, rd.end)
-	t.Logf("measure: %s servers=%s %s api_gap_ms=%d node_empty_ms=%d..%d failed_pause=%d failed_return=%d calls=%d",
-		head, strings.Join(s.servers, ","), r.nextTaken(rd), gap.Milliseconds(), lo.Milliseconds(), hi.Milliseconds(),
-		failedPause, failedReturn, pauseCalls+returnCalls)
+	t.Logf("measure: %s servers=%s both_down_ms=%d api_gap_ms=%d node_empty_ms=%d..%d failed_pause=%d "+
+		"failed_return=%d calls=%d", head, strings.Join(s.servers, ","), down.Milliseconds(), gap.Milliseconds(),
+		lo.Milliseconds(), hi.Milliseconds(), failedPause, failedReturn, pauseCalls+returnCalls)
 }
 
-// nextTaken returns the keys next, next_after_ms and both_down_ms of a round
-// of TestMeasureReturningNode: the first node other than worker-4 whose
-// gateway pod the DaemonSet deleted after the return, the time from the
-// return to that deletion, and the time from that deletion to the round's end
-// in which neither node had a ready gateway pod. Each is "-" when the
-// DaemonSet deleted no pod of another node after the return.
+// nextTaken returns the keys next and next_after_ms of a round of
+// TestMeasureReturningNode: the first node other than worker-4 whose gateway
+// pod the DaemonSet deleted after the return, and the time from the return to
+// that deletion. Both are "-" when the DaemonSet deleted no pod of another
+// node before the round's end.
 func (r *recorder) nextTaken(rd returningRound) string {
 	worker4 := r.h.shortNode(r.h.worker4)
 	for _, d := range r.deletions(rd.returned, rd.end) {
 		if d.node != worker4 {
-			return fmt.Sprintf("next=%s next_after_ms=%d both_down_ms=%d", d.node, d.at.Sub(rd.returned).Milliseconds(),
-				r.bothDown(worker4, d.node, d.at, rd.end).Milliseconds())
+			return fmt.Sprintf("next=%s next_after_ms=%d", d.node, d.at.Sub(rd.returned).Milliseconds())
 		}
 	}
-	return "next=- next_after_ms=- both_down_ms=-"
+	return "next=- next_after_ms=-"
 }
