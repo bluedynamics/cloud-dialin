@@ -163,15 +163,36 @@ func TestMeasureRollout(t *testing.T) {
 		sleep(t, 15*time.Second)
 	}
 	starts = append(starts, time.Now())
-	slow.collect(rec)
-	fast.collect(rec)
+	done := make([]handoverRound, 0, rounds)
 	for i := range rounds {
-		rec.logRound(t, fmt.Sprintf("rollout round=%d min_ready=%s", i+1, minReadyText), starts[i], starts[i+1],
-			slow, fast)
+		done = append(done, handoverRound{
+			head: fmt.Sprintf("rollout round=%d min_ready=%s", i+1, minReadyText), from: starts[i], to: starts[i+1],
+		})
 	}
-	rec.stop()
-	t.Logf("measure: rollouts=%d min_ready=%s acme80_ok=%d acme80_failed=%d acme81_ok=%d acme81_failed=%d",
-		rounds, minReadyText, slow.ok, slow.failed, fast.ok, fast.failed)
+	rec.finishHandovers(t, done, fmt.Sprintf("rollouts=%d min_ready=%s", rounds, minReadyText), slow, fast)
+}
+
+// handoverRound is a round of TestMeasureRollout or TestMeasureHandover: the
+// head of its line, and its time.
+type handoverRound struct {
+	head     string
+	from, to time.Time
+}
+
+// finishHandovers ends TestMeasureRollout and TestMeasureHandover. It
+// collects the two call loops against acme, prints the line of each of
+// rounds (logRound), stops the recorder, and logs the loops' totals after
+// totals and the spans of their failed calls.
+func (r *recorder) finishHandovers(t *testing.T, rounds []handoverRound, totals string, slow, fast *callLoopRec) {
+	t.Helper()
+	slow.collect(r)
+	fast.collect(r)
+	for _, rd := range rounds {
+		r.logRound(t, rd.head, rd.from, rd.to, slow, fast)
+	}
+	r.stop()
+	t.Logf("measure: %s acme80_ok=%d acme80_failed=%d acme81_ok=%d acme81_failed=%d", totals, slow.ok,
+		slow.failed, fast.ok, fast.failed)
 	logFailSpans(t, slow)
 	logFailSpans(t, fast)
 }
@@ -337,17 +358,14 @@ func TestMeasureHandover(t *testing.T) {
 		sleep(t, 15*time.Second)
 	}
 	starts = append(starts, time.Now())
-	slow.collect(rec)
-	fast.collect(rec)
+	done := make([]handoverRound, 0, rounds)
 	for i := range rounds {
-		rec.logRound(t, fmt.Sprintf("handover round=%d wait=%s delay_ms=%d", i+1, waitFor, delay.Milliseconds()),
-			starts[i], starts[i+1], slow, fast)
+		done = append(done, handoverRound{
+			head: fmt.Sprintf("handover round=%d wait=%s delay_ms=%d", i+1, waitFor, delay.Milliseconds()),
+			from: starts[i], to: starts[i+1],
+		})
 	}
-	rec.stop()
-	t.Logf("measure: handovers=%d wait=%s delay=%s acme80_ok=%d acme80_failed=%d acme81_ok=%d acme81_failed=%d",
-		rounds, waitFor, delay, slow.ok, slow.failed, fast.ok, fast.failed)
-	logFailSpans(t, slow)
-	logFailSpans(t, fast)
+	rec.finishHandovers(t, done, fmt.Sprintf("handovers=%d wait=%s delay=%s", rounds, waitFor, delay), slow, fast)
 }
 
 // patchDaemonSet merges patch into the gateway's DaemonSet.
