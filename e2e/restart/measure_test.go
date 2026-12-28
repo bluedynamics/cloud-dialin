@@ -130,11 +130,17 @@ func TestMeasureRollout(t *testing.T) {
 	rec := h.startRecorder(t, h.runName("rollout"), siteName, otherSiteName)
 	slow := rec.startCalls("acme80", siteURL, "0.1")
 	fast := rec.startCalls("acme81", siteAltURL, "0.02")
+	// A round lasts from its change of the setting to its end, after the
+	// round's quiet 15 s. The deferred tail prints the lines of the rounds
+	// done, also when a later round fails the test.
+	var done []handoverRound
+	begun := 0
+	defer func() {
+		rec.finishHandovers(t, done, fmt.Sprintf("rollouts=%d min_ready=%s", begun, minReadyText), slow, fast)
+	}()
 	sleep(t, 5*time.Second)
 
 	interval := probeInterval
-	// A round lasts from its change of the setting to the next round's.
-	starts := make([]time.Time, 0, rounds+1)
 	for i := 1; i <= rounds; i++ {
 		if interval == probeInterval {
 			interval = rolloutProbeInterval
@@ -142,8 +148,8 @@ func TestMeasureRollout(t *testing.T) {
 			interval = probeInterval
 		}
 		before := h.gatewayPodUIDs(t)
-		starts = append(starts, rec.mark("rollout %d: set the probe interval to %s (minReadySeconds %s)", i, interval,
-			minReadyText))
+		from := rec.mark("rollout %d: set the probe interval to %s (minReadySeconds %s)", i, interval, minReadyText)
+		begun++
 		h.setProbeInterval(t, interval)
 		if err := h.waitRollout(ctx); err != nil {
 			rec.stop()
@@ -161,28 +167,25 @@ func TestMeasureRollout(t *testing.T) {
 		// servers of acme ready, and the address states saved.
 		h.waitSiteSlices(t)
 		sleep(t, 15*time.Second)
-	}
-	starts = append(starts, time.Now())
-	done := make([]handoverRound, 0, rounds)
-	for i := range rounds {
 		done = append(done, handoverRound{
-			head: fmt.Sprintf("rollout round=%d min_ready=%s", i+1, minReadyText), from: starts[i], to: starts[i+1],
+			head: fmt.Sprintf("rollout round=%d min_ready=%s", i, minReadyText), from: from, to: time.Now(),
 		})
 	}
-	rec.finishHandovers(t, done, fmt.Sprintf("rollouts=%d min_ready=%s", rounds, minReadyText), slow, fast)
 }
 
-// handoverRound is a round of TestMeasureRollout or TestMeasureHandover: the
-// head of its line, and its time.
+// handoverRound is a round of TestMeasureRollout or TestMeasureHandover that
+// is done: the head of its line, and its time.
 type handoverRound struct {
 	head     string
 	from, to time.Time
 }
 
-// finishHandovers ends TestMeasureRollout and TestMeasureHandover. It
-// collects the two call loops against acme, prints the line of each of
-// rounds (logRound), stops the recorder, and logs the loops' totals after
-// totals and the spans of their failed calls.
+// finishHandovers ends TestMeasureRollout and TestMeasureHandover, which
+// defer it: by C90 the lines are the record, and a round that fails the test
+// must not take the lines of the rounds done with it. It collects the two
+// call loops against acme, prints the line of each of rounds (logRound),
+// stops the recorder, and logs the loops' totals after totals and the spans
+// of their failed calls.
 func (r *recorder) finishHandovers(t *testing.T, rounds []handoverRound, totals string, slow, fast *callLoopRec) {
 	t.Helper()
 	slow.collect(r)
@@ -318,17 +321,24 @@ func TestMeasureHandover(t *testing.T) {
 	rec := h.startRecorder(t, h.runName(fmt.Sprintf("handover-%s-%dms", waitFor, delay.Milliseconds())), siteName)
 	slow := rec.startCalls("acme80", siteURL, "0.1")
 	fast := rec.startCalls("acme81", siteAltURL, "0.02")
+	// A round lasts from its first delete to its end, after the round's quiet
+	// 15 s. The deferred tail prints the lines of the rounds done, also when a
+	// later round fails the test.
+	var done []handoverRound
+	begun := 0
+	defer func() {
+		rec.finishHandovers(t, done, fmt.Sprintf("handovers=%d wait=%s delay=%s", begun, waitFor, delay), slow, fast)
+	}()
 	sleep(t, 5*time.Second)
 
-	// A round lasts from its first delete to the next round's.
-	starts := make([]time.Time, 0, rounds+1)
 	for i := 1; i <= rounds; i++ {
 		first, second := h.worker1, h.worker3
 		if i%2 == 0 {
 			first, second = second, first
 		}
 		old := h.gatewayPodOn(t, first)
-		starts = append(starts, rec.mark("handover %d: delete the pod %s on %s", i, old.Name, h.shortNode(first)))
+		from := rec.mark("handover %d: delete the pod %s on %s", i, old.Name, h.shortNode(first))
+		begun++
 		h.deletePodNow(t, old)
 		fresh := h.waitNewPod(t, first, old.UID, 60*time.Second)
 		var seen time.Time
@@ -356,16 +366,11 @@ func TestMeasureHandover(t *testing.T) {
 		h.waitSiteSlices(t)
 		rec.mark("handover %d: both servers of acme ready again", i)
 		sleep(t, 15*time.Second)
-	}
-	starts = append(starts, time.Now())
-	done := make([]handoverRound, 0, rounds)
-	for i := range rounds {
 		done = append(done, handoverRound{
-			head: fmt.Sprintf("handover round=%d wait=%s delay_ms=%d", i+1, waitFor, delay.Milliseconds()),
-			from: starts[i], to: starts[i+1],
+			head: fmt.Sprintf("handover round=%d wait=%s delay_ms=%d", i, waitFor, delay.Milliseconds()),
+			from: from, to: time.Now(),
 		})
 	}
-	rec.finishHandovers(t, done, fmt.Sprintf("handovers=%d wait=%s delay=%s", rounds, waitFor, delay), slow, fast)
 }
 
 // patchDaemonSet merges patch into the gateway's DaemonSet.
@@ -692,11 +697,28 @@ func TestMeasureReturningNode(t *testing.T) {
 	for _, s := range sites {
 		loops = append(loops, rec.startCalls(s.name, s.url, "0.1"))
 	}
+	// The deferred tail prints the lines of the rounds done, also when a later
+	// round fails the test: by C90 the lines are the record.
+	times := make([]returningRound, 0, rounds)
+	defer func() {
+		for _, c := range loops {
+			c.collect(rec)
+		}
+		for i, rd := range times {
+			rec.logReturningRound(t, i+1, rd, sites, loops)
+		}
+		rec.stop()
+		for _, c := range loops {
+			logFailSpans(t, c)
+		}
+	}()
 	sleep(t, 5*time.Second)
 
+	// C93: a round's end state, every peer of the five sites answering,
+	// comes within 240 s of the rollout's end.
+	const endStateLimit = 240 * time.Second
 	failPaused := h.failPaused(t, []string{h.worker4})
 	interval := probeInterval
-	times := make([]returningRound, 0, rounds)
 	for i := 1; i <= rounds; i++ {
 		if interval == probeInterval {
 			interval = rolloutProbeInterval
@@ -724,29 +746,46 @@ func TestMeasureReturningNode(t *testing.T) {
 			t.Fatal(err)
 		}
 		rolledOut := rec.mark("returning %d: rollout done", i)
+		t.Logf("returning %d: pod %s Ready false %.1fs after the pause, %s back %.1fs after the pause; rollout done "+
+			"%.1fs after the return, at %s; every peer must answer within %s of that, by %s", i, down.Name,
+			notReady.Sub(paused).Seconds(), h.shortNode(h.worker4), returned.Sub(paused).Seconds(),
+			rolledOut.Sub(returned).Seconds(), clock(rolledOut), endStateLimit, clock(rolledOut.Add(endStateLimit)))
 		// C93: the end state only.
 		for _, s := range sites {
 			for _, body := range s.bodies {
-				h.waitAnswer(t, s.url, body, time.Until(rolledOut.Add(240*time.Second)))
+				if err := h.answerBy(ctx, s.url, body, rolledOut.Add(endStateLimit)); err != nil {
+					rec.stop()
+					h.dumpDiagnostics(t)
+					t.Fatalf("returning %d: every peer must answer within %s of the rollout's end at %s: %v", i,
+						endStateLimit, clock(rolledOut), err)
+				}
 			}
 		}
 		end := rec.mark("returning %d: every peer of the five sites answered", i)
-		t.Logf("returning %d: pod %s Ready false %.1fs after the pause, %s back %.1fs after the pause; rollout done "+
-			"%.1fs and every peer answered %.1fs after the return", i, down.Name, notReady.Sub(paused).Seconds(),
-			h.shortNode(h.worker4), returned.Sub(paused).Seconds(), rolledOut.Sub(returned).Seconds(),
-			end.Sub(returned).Seconds())
+		t.Logf("returning %d: every peer answered %.1fs after the return, %.1fs after the rollout's end", i,
+			end.Sub(returned).Seconds(), end.Sub(rolledOut).Seconds())
 		times = append(times, returningRound{paused: paused, returned: returned, end: end})
 	}
-	for _, c := range loops {
-		c.collect(rec)
+}
+
+// answerBy calls url from the caller pod every second until it answers
+// body, as waitAnswer does, and returns an error when it has not by
+// deadline.
+func (h *harness) answerBy(ctx context.Context, url, body string, deadline time.Time) error {
+	var (
+		got string
+		err error
+	)
+	poll := wait.PollUntilContextTimeout(ctx, time.Second, time.Until(deadline), true,
+		func(ctx context.Context) (bool, error) {
+			got, err = h.call(ctx, url)
+			return err == nil && got == body, nil
+		})
+	if poll != nil {
+		return fmt.Errorf("no answer %q from %s by %s (the last call: body %q, error %v)", body, url,
+			clock(deadline), got, err)
 	}
-	for i, rd := range times {
-		rec.logReturningRound(t, i+1, rd, sites, loops)
-	}
-	rec.stop()
-	for _, c := range loops {
-		logFailSpans(t, c)
-	}
+	return nil
 }
 
 // logReturningRound prints the lines of round round of
