@@ -65,6 +65,9 @@ type nodeSample struct {
 	// connect to that port can be sent to, sorted. A port without a backend
 	// has its key and no address.
 	backends map[string][]string
+	// raw is what backends was read from: the kept lines of the dump, each
+	// ended by "|". A message that has to show what the reader saw shows it.
+	raw string
 }
 
 // The two data planes the reader knows (C89).
@@ -327,7 +330,7 @@ func (n *nodeBackends) take(line string) {
 		}
 	}
 	n.samples++
-	sample := nodeSample{start: start, end: end, backends: backends}
+	sample := nodeSample{start: start, end: end, backends: backends, raw: parts[3]}
 	if n.samples == 1 {
 		n.changed = append(n.changed, sample)
 		close(n.first)
@@ -443,6 +446,117 @@ func (n *nodeBackends) latest() nodeSample {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	return n.newest
+}
+
+// dropSpan holds the strict bounds of the moment a node dropped an address
+// from a Service's backends (see nodeSample): after lastWith, the start of
+// the last sample that showed the address, and before firstWithout, the end
+// of the first sample after it that did not.
+type dropSpan struct{ lastWith, firstWithout time.Time }
+
+// dropPoll is how often awaitDropped looks at the newest sample. Two samples
+// are usually 30 to 60 ms apart.
+const dropPoll = 10 * time.Millisecond
+
+// awaitDropped returns once the newest sample shows none of addrs among the
+// backends of any port of service, with the span in which the node dropped
+// each of them.
+//
+// An address that no sample showed fails the wait once the others are gone:
+// the samples then say nothing about when the node dropped it, and a reader
+// that reads no backend at all would pass at once (C86). At the deadline,
+// or when ctx ends, the wait fails with the addresses that the node still
+// holds. Each error names the node and shows the newest sample, as read and
+// as the node printed it.
+func (n *nodeBackends) awaitDropped(ctx context.Context, service string, addrs []string,
+	deadline time.Time) (map[string]dropSpan, error) {
+	tick := time.NewTicker(dropPoll)
+	defer tick.Stop()
+	for {
+		n.mu.Lock()
+		spans, held, unseen := dropSpans(n.changed, service, addrs)
+		newest, ended, failed, lastFail := n.newest, n.ended, n.failed, n.lastFail
+		n.mu.Unlock()
+		// saw describes the newest sample, and why the reader may have
+		// missed what came after it.
+		saw := func() string {
+			s := fmt.Sprintf("the newest sample, read %s to %s: %s; as the node printed it: %q",
+				newest.start.Format("15:04:05.000"), newest.end.Format("15:04:05.000"),
+				describeBackends(newest.backends), newest.raw)
+			if ended != nil {
+				s += fmt.Sprintf("; %v", ended)
+			}
+			if failed > 0 {
+				s += fmt.Sprintf("; samples that could not be read: %d, the last one: %.300q", failed, lastFail)
+			}
+			return s
+		}
+		unseenToo := ""
+		if len(unseen) > 0 {
+			unseenToo = fmt.Sprintf(", and no sample showed %s", strings.Join(unseen, ", "))
+		}
+		switch {
+		case len(held) == 0 && len(unseen) == 0:
+			return spans, nil
+		case len(held) == 0:
+			return nil, fmt.Errorf("no sample of the reader of %s's backends (%s) showed %s as a backend of %s, "+
+				"so it cannot tell when the node dropped it (C86); %s", n.node, n.reader, strings.Join(unseen, ", "),
+				service, saw())
+		case !time.Now().Before(deadline):
+			return nil, fmt.Errorf("%s still holds %s as a backend of %s at the deadline %s%s; %s", n.node,
+				strings.Join(held, ", "), service, deadline.Format("15:04:05.000"), unseenToo, saw())
+		}
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("%s still holds %s as a backend of %s when the wait ends (%w)%s; %s", n.node,
+				strings.Join(held, ", "), service, context.Cause(ctx), unseenToo, saw())
+		case <-tick.C:
+		}
+	}
+}
+
+// dropSpans reads a reader's changes for awaitDropped. It returns, for each
+// address of addrs that the node held as a backend of service and then
+// dropped, the span of the last drop; the addresses that the last change
+// still holds; and those that no change showed.
+func dropSpans(changes []nodeSample, service string,
+	addrs []string) (spans map[string]dropSpan, held, unseen []string) {
+	spans = map[string]dropSpan{}
+	for _, addr := range addrs {
+		var (
+			span       dropSpan
+			seen, with bool
+		)
+		for _, c := range changes {
+			switch {
+			case holdsBackend(c.backends, service, addr):
+				seen, with = true, true
+			case with:
+				// The samples from the change before up to this one showed
+				// the address; the last of them started at prevStart.
+				span, with = dropSpan{lastWith: c.prevStart, firstWithout: c.end}, false
+			}
+		}
+		switch {
+		case with:
+			held = append(held, addr)
+		case !seen:
+			unseen = append(unseen, addr)
+		default:
+			spans[addr] = span
+		}
+	}
+	return spans, held, unseen
+}
+
+// holdsBackend reports whether backends hold addr for a port of service.
+func holdsBackend(backends map[string][]string, service, addr string) bool {
+	for key, list := range backends {
+		if strings.HasPrefix(key, service+":") && slices.Contains(list, addr) {
+			return true
+		}
+	}
+	return false
 }
 
 // watched returns nil when the reader's samples cover the time from from to
