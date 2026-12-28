@@ -19,8 +19,9 @@ The numbers and the timelines are in the [results](../milestones/2026-12-m4c-e2e
 1. **On Cilium, a rollout of the gateway pods loses calls to a site with two servers.**
    Three of four rollouts lost calls at the moment the DaemonSet took the site's second server: see [the finding](../milestones/2026-12-m4c-e2e.md#on-cilium-a-rollout-of-the-gateway-pods-loses-calls-to-a-site-with-two-servers).
    No run on kindnet lost a call to that site.
+   Four runs on kindnet showed samples without a ready endpoint of the site at that moment, as two of the failed runs on Cilium did.
    `TestRolloutLosesNoCall` and `TestRolloutWaitsForADownNode` assert no failed call and fail on Cilium.
-   Not established: the cause.
+   Not established: the cause, and why kindnet lost no call in that state.
    One candidate is the time between a new pod's Ready and the readiness of its endpoint for the site.
    The other is the time until the caller's node has the new endpoint in its data plane.
    The spec's "Rollouts and outages" says that callers of sites with peers on other servers see no failed calls.
@@ -37,6 +38,7 @@ The numbers and the timelines are in the [results](../milestones/2026-12-m4c-e2e
 3. **A returning node lets the DaemonSet take a second gateway server.**
    A rollout that waits for a down node replaces no healthy pod while the node is down.
    When the node returns, the DaemonSet on kindnet deletes the next node's pod while the returned node has no live pod yet.
+   A live pod is one that is not being deleted.
    Two of four gateway servers were then without a ready pod, in every run on kindnet and in no run on Cilium: see [the finding](../milestones/2026-12-m4c-e2e.md#a-returning-node-lets-the-daemonset-take-a-second-gateway-server).
    Fact K28 of the plan does not say this.
    The spec's "Rollouts and outages" says that the DaemonSet updates one server at a time.
@@ -53,10 +55,12 @@ The numbers and the timelines are in the [results](../milestones/2026-12-m4c-e2e
    The counter counts per pod, and a pod's first endpoint of a peer is no change.
    After a move by interface restart it read 0, while the remote changed its endpoint once: see [the two readings](../milestones/2026-12-m4c-e2e.md#the-two-readings-of-one-endpoint-change).
    A dashboard or an alert on this counter does not see such a move.
+   Not established: nothing, because the code gives the reason.
    To decide: which of the two readings the spec's expectation means.
 6. **The recovery after packet loss varies widely.**
    The values of all runs are under [all runs on record](../milestones/2026-12-m4c-e2e.md#all-runs-on-record).
    Not established: the cause of the spread.
+   To decide: nothing on its own, because the values are part of the data for risk 6.
 
 ## Open points of plan 4c
 
@@ -78,7 +82,7 @@ The [results](../milestones/2026-12-m4c-e2e.md#open-points-for-the-maintainer) l
   The plan delivers the data and decides nothing.
 - **The reading of "one endpoint change"** in the spec's expectation for a move by interface restart (finding 5).
 - **`TestChangingOneSiteKeepsAnother` on kindnet** needed 118.7 s of its 150 s in the gate's run, for a site that was created again.
-  The other runs on record needed 16.4 s to 18.1 s.
+  The other runs on record needed 16.4 s to 18.1 s, a later run on kindnet on the final code among them.
 
 ## Not in plan 4c
 
