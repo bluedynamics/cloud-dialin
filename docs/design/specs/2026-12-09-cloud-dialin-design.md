@@ -1182,10 +1182,12 @@ Three layers, each used for what only it can prove.
     the API without a ready endpoint of the site, for up to 1.7 s in the
     runs on record and with both CNIs. Nothing remedies that yet, so the
     two rollout tests can fail with both CNIs. The lost call of the
-    crosswise test was a weakness of the test's settle step, which the
-    node step solves. In the gate of the follow-up plan all tests passed
-    with both CNIs; with Cilium neither of the two rollouts took the
-    site's two servers one right after the other.
+    crosswise test was likely a weakness of the test's settle step,
+    which the node step solves; for that one run the cause is not
+    established, because it had no recorder. In the gate of the
+    follow-up plan all tests passed with both CNIs; with Cilium neither
+    of the two rollouts took the site's two servers one right after the
+    other.
   - `make test-stickiness`, on demand: three tests that measure instead
     of asserting a target. They assert the end state only: the site
     answers through the peer again within 240 s, and exactly one pod

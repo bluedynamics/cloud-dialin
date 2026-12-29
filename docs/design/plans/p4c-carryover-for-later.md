@@ -83,7 +83,9 @@ The first five points hold the state after the follow-up plan, and the [findings
 - **The remedy for the rollout's loss** (finding 1).
   The cause is established, and nothing remedies it yet.
   `make test-e2e` can fail on both CNIs while a rollout loses calls.
-  By the investigation's numbers, a run of the two rollout tests on Cilium loses no call with odds of about 0.45; that is reasoned from 9 lossy of 16 adjacent hand-overs.
+  By the investigation's numbers, a run of the two rollout tests on Cilium loses no call with odds of about 0.45.
+  That is reasoned: a plain rollout is adjacent for acme in one case of two and the down-node test in two of three (K38 of the follow-up plan), and 9 of the investigation's 16 adjacent hand-overs on Cilium lost calls, so the odds are `(1 - 1/2 * 9/16) * (1 - 2/3 * 9/16) = 115/256`.
+  The follow-up plan's four adjacent runs of the two tests on Cilium all lost calls; counted in, the share is 13 of 20 and the odds are about 0.38.
   On kindnet the call loop of the two tests lost one call in 2 of 10 rollouts.
   The weekly e2e job runs `make test-e2e` on kindnet and on Cilium.
   The maintainer decides the remedy, and whether the two rollout tests may fail until it exists.
@@ -139,13 +141,21 @@ Each row says what would determine it, where that is known.
 - **The second loss of the returning node:** a Ready pod whose peers are not back, with endpoints as late as 129 to 192 s after the return.
   Its timing on the remote's side was not looked into.
 - **On kindnet, endpoints on the returned node's new pod that turned ready and then not ready again.**
-  One round of the gate has the time line: the calls through that pod were answered for 4.2 s and then timed out for 15.6 s, and the API showed the endpoints as ready for the first 9.7 s of that time.
+  The raw events show them in 6 of the 11 rounds of the returning-node measurement on kindnet and in none of the 9 on Cilium.
+  The six are rounds 2, 4 and 5 of the measurement's first six rounds on kindnet, both rounds of a later run, and round 3 of the gate.
+  In each of the six, calls that the caller's node sent to that pod failed, 6 to 37 a round, for the sites whose endpoint on the pod was ready before the first of them.
+  Round 3 of the gate has the time line.
+  The calls of three sites through that pod were answered for 4.2 s; then 15 timed out and one was reset, until the caller's node dropped the pod 9.7 to 10.7 s after the first timeout.
+  The pod's probes passed again 15.6 s after the first timeout, and the API showed the endpoints as ready for the first 9.7 s after it.
   The rollout took a site's other server in that time.
-  Why the peers stopped answering through the pod was not looked into.
+  Measured in the same round: the calls of a fourth site through the same pod were all answered, 134 connects; its endpoint on the pod turned ready after the first timeout.
+  That site's host has one interface, and in four of the five other rounds it lost calls through the pod as the sites with two-interface hosts did.
+  In each of the six rounds the pod's proxy logged that its dials to the sites' hosts timed out.
+  What stops the pod from reaching the hosts was not looked into.
   A round that also records the WireGuard state of the new pod and of the remote hosts would show which side stopped.
 - **On kindnet, a pair site without an API gap that still lost calls after the return.**
-  In that round of the gate, such calls were sent to the returned node's new pod while it did not serve.
-  The earlier rounds were not looked into.
+  Measured since: the caller's node sent each of these calls, 21 in three rounds, to the returned node's new pod, in a round in which the site's endpoint on that pod turned ready and then not ready again.
+  They are the loss of the point above, whose cause is open.
   The lost calls of the site of the next node on kindnet are therefore not, by themselves, the cost of the time without a server.
 - **Four calls of the gate's measurements on kindnet that timed out alone,** with no hand-over near them.
   The node's connection tracking shows no connect for any of them.

@@ -21,6 +21,9 @@ The state of the three findings:
    Fact K42 of the plan said that the CNIs differ, and the measurement did not confirm that.
    What the operator does about it is the maintainer's decision.
 
+What the maintainer decides is under [Open points for the maintainer](#open-points-for-the-maintainer).
+What the investigation and this plan left open is under [What is not determined](#what-is-not-determined).
+
 Code: branch `test/p4c-e2e`.
 The gate ran on the commit "docs: say who can add an e2e label", before the commits of this record.
 [The gates](#the-gates) list every run.
@@ -751,7 +754,7 @@ What the two tables say:
   In round 3 of each CNI it is 0 and no pair site had a gap; in the four rounds of the second loss it does not show the loss.
 - In kindnet round 4, pair-w3 had a gap of 52 ms without a lost call: the rollout took worker-3 10 ms after worker-4's new pod was Ready, and pair-w3's endpoint on that pod turned ready 83 ms after the pod.
 - On kindnet a pair site without an API gap still lost calls after the return: pair-w1 lost 6 in round 2 and 10 in round 4.
-  That was not looked into.
+  The caller's node sent all 16 to worker-4's new pod, in the two rounds in which pair-w1's endpoint on that pod turned ready and then not ready again: see [The same pattern in the other rounds on kindnet](#the-same-pattern-in-the-other-rounds-on-kindnet).
   So the 5 to 15 lost calls of the site of `next` on kindnet are not, by themselves, the cost of the time without a server.
 
 Site other and site acme, per round:
@@ -891,7 +894,7 @@ measure: returning round=2 site=pair-w3 servers=worker-4,worker-3 both_down_ms=1
 
 Both rounds took `next` early, 6600 and 6173 ms after the return.
 The sites of `next` were without a Ready pod on either server for 14336 and 14051 ms, site other for 23047 and 37013 ms, and every other pair site for 0 ms.
-A replay of the raw events by hand gave the same values for the seven lines it checked.
+A replay of the raw events by hand gave the same values for the nine lines it checked.
 Both rounds also show the second loss, on a site whose `both_down_ms` is 0: pair-w3 in round 1 (a gap of 7908 ms, 23 calls) and pair-w1 in round 2 (5911 ms, 4 calls).
 In round 2, pair-w2 lost 5 calls without an API gap.
 The run logged the error texts of the failed calls after the return: `Connection refused`, `download timed out` and `Connection reset by peer`.
@@ -1168,35 +1171,95 @@ Times are in ms after the return.
 | 10934 | pod's log | worker-4's new pod: `gateway starting` |
 | 14939 | pod's log | the same pod: `port passes` for the peers of pair-w1, pair-w2 and pair-w3 |
 | 15952 to 15964 | API | its endpoints of the three pair sites are ready |
-| 16022 to 20185 | calls, connection tracking | the caller's node sends 67 calls of the three pair sites to that pod, and all are answered |
-| 19960 | pod's log | the same pod: `takeover result` with `recovered=true` for the three peers, then `gateway ready` with `reason=takeover ended` |
-| 20290 | calls, connection tracking | the next call that the node sends to that pod times out; all 16 calls that it sends there from here to 30911 time out |
+| 16022 to 20185 | connection tracking, calls, pod's counter | the caller's node sends 68 connects of the three pair sites to that pod, and all are answered |
+| 19960 | pod's log | the same pod: `takeover result` with `recovered=true` for the peers of the three pair sites and with `takeover window passed` for the peer of site other, then `gateway ready` with `reason=takeover ended` |
+| 20290 to 28851 | calls, connection tracking | the next 15 calls of the three pair sites that the node sends to that pod, 5 of each site, time out after 2 s |
 | 21016 | API | worker-4's new pod is Ready |
 | 21026 | API | worker-1's pod has a deletion timestamp, 10 ms later |
 | 21056 | API | worker-1's slice of pair-w1 is deleted: pair-w1 has its endpoint on worker-4 only, which the API shows as ready |
-| 25292 | pod's log | worker-4's new pod: the first `dial failed` of its probes, `context deadline exceeded`, for each of the three peers |
-| 28940 and 29939 | pod's log | the same pod: `port stopped passing` with `reason=timeout` |
+| 21940 | pod's log | worker-4's new pod: `port passes` for the peer of site other |
+| 22945 | API | its endpoint of site other is ready |
+| 23794 to 37733 | connection tracking, calls | the node sends 134 connects of site other to that pod, and the call of each is answered |
+| 25292 to 33852 | pod's log, pod's counter | the same pod: 15 lines `dial failed` of its proxy with `context deadline exceeded`, each 5.0 s after the start of a call that timed out; its counter counts 5 connections with `result="dial-error"` for each pair site |
+| 28940 and 29939 | pod's log | the same pod: `port stopped passing` with `reason=timeout`, from its probes |
 | 29947 to 29985 | API | its endpoints of the three pair sites are not ready, 14.0 s after they turned ready: pair-w1 has no ready endpoint from here |
+| 29981 | node | the caller's node has dropped the pod for pair-w1 |
+| 30911 | calls, connection tracking, pod's counter | the 16th failed call that the node sends to that pod, of pair-w2: `Connection reset by peer` after 2 ms; the pod counts it with `result="no-peer"` |
+| 31001 | node | the caller's node has dropped the pod for pair-w2 and pair-w3 |
 | 35177 | API | worker-1's new pod is Ready; worker-3's pod has a deletion timestamp 9 ms later |
 | 35218 | API | worker-3's slice of pair-w3 is deleted: pair-w3 has no ready endpoint from here |
 | 35939 | pod's log | worker-4's new pod: `port passes` again |
 | 35948 | API | worker-1's new endpoint of pair-w1 is ready: the gap of 6000 ms ends |
 | 36952 | API | worker-4's endpoint of pair-w3 is ready again: the gap of 1734 ms ends |
+| 37760 | calls, connection tracking | the first call of a pair site that the node sends to that pod again is answered |
 | 37946 and 37951 | API | worker-4's endpoints of pair-w1 and pair-w2 are ready again |
 
-What the time line says, all of it measured:
+Of the 68 connects that were answered first, 67 follow the start of their call within 20 ms.
+The 68th belongs to a call of pair-w2 that started 1049 ms before its connect and was answered.
+The pod's counter `dialin_proxy_connections_total` rose by 68 with `result="ok"` for the three sites in that time.
 
-- The calls of the three pair sites were answered through worker-4's new pod for 4.2 s, and then not for 15.6 s, until the pod's probes passed again.
+What the time line says.
+Every point is measured, except where a sentence says that it is read or reasoned.
+"After the first timeout" counts from the start of the first call that timed out, at 20290.
+
+- The calls of the three pair sites were answered through worker-4's new pod for 4.2 s.
+  Then 15 calls through it timed out, 5 of each site, the last of them 8.6 s after the first.
+  A 16th was reset, 10.6 s after the first timeout.
   The last answered call started 0.2 s after the pod logged the end of its takeover, and the first that timed out 0.3 s after it.
-- The API showed the three endpoints as ready for the first 9.7 s of that time, until the pod's probes withdrew them.
+- The pod took each of the 15 connects, and its dial to the site's host timed out.
+  Its proxy logged `dial failed` 5.0 s after the start of each call, and its counter rose by 5 with `result="dial-error"` for each of the three sites.
+  Read in the source: 5 s is the default of the gateway's `--proxy-dial-timeout` (`cmd/gateway/config.go`).
+  The 16th call came after the pod's probes had withdrawn the endpoints: the pod counted it with `result="no-peer"`, and the caller saw the reset after 2 ms.
+- The caller's node sent calls to the pod until it dropped it: 9.7 s after the first timeout for pair-w1, and 10.7 s for pair-w2 and pair-w3.
+  The pod's probes passed again 15.6 s after the first timeout.
+  The first call of a pair site through the pod was answered again 17.5 s after it.
+- The API showed the three endpoints as ready for the first 9.7 s after the first timeout, until the pod's probes withdrew them.
+- Site other's calls through the same pod were all answered while those of the pair sites failed: 134 connects, from 3.5 s after the first timeout until the first call of a pair site was answered again.
+  The pod's takeover had recovered the peers of the three pair sites and not the peer of site other.
+  That peer's port passed its probe 1.6 s after the first timeout, so the pod began to serve site other while it did not reach the hosts of the three pair sites.
 - Of the failed calls after the return, 16 were sent to that pod: 5 of pair-w1's 10, 6 of pair-w2's 11 and 5 of pair-w3's 6.
   The connection-tracking event of each names the pod.
   Fifteen started while the API showed the pod's endpoint as ready, and the last before the caller's node had dropped the pod.
 - The rollout took worker-1 when pair-w1's other endpoint was ready in the API and did not serve.
-  A rollout that reads the API alone could not have known.
+  Reasoned: a rollout that reads the API alone could not have known.
 - The rollout took worker-3 when pair-w3's other endpoint was not ready: the second loss of [Finding 3](#finding-3-a-returning-node).
 
-Why the peers stopped answering through that pod is not determined: see [What is not determined](#what-is-not-determined).
+Why the pod stopped reaching the hosts of the three sites is not determined: see [What is not determined](#what-is-not-determined).
+
+### The same pattern in the other rounds on kindnet
+
+Round 3 of the gate is not the only round with endpoints on worker-4's new pod that turned ready and then not ready again.
+The raw events of every returning-node round on record show them in 6 of the 11 rounds on kindnet and in none of the 9 on Cilium.
+The 11 are the six rounds of Task 3, the two of the later run and the three of the gate; the 9 are the six of Task 3 and the three of the gate.
+The calls and their pod are taken from the call loops and the node's connection tracking, as in the time line above.
+Times are in ms after the return.
+
+| Run | Round | Sites whose endpoint on worker-4's new pod turned ready and then not ready again | First failed call that the node sent to that pod | Failed calls that the node sent to that pod | Of them, per site |
+|---|---|---|---|---|---|
+| Task 3 | 2 | pair-w1 | 23233 | 6: 3 timed out, 3 reset | pair-w1 6 |
+| Task 3 | 4 | pair-w1, pair-w2, other | 18739 | 24: 10 timed out, 13 reset, 1 `Resource temporarily unavailable` | pair-w1 10, pair-w2 10, other 4 |
+| Task 3 | 5 | pair-w1, other | 20616 | 12: 10 timed out, 2 reset | pair-w1 7, other 5 |
+| The later run | 1 | pair-w2, pair-w3, other | 21604 | 37: 12 timed out, 25 reset | pair-w2 5, pair-w3 18, other 14 |
+| The later run | 2 | pair-w2, pair-w3, other | 20833 | 11: 8 timed out, 3 reset | pair-w2 5, pair-w3 3, other 3 |
+| The gate | 3 | pair-w1, pair-w2, pair-w3 | 20290 | 16: 15 timed out, 1 reset | pair-w1 5, pair-w2 6, pair-w3 5 |
+
+What the six rounds have in common, all of it measured:
+
+- The first failed call came 18.7 to 23.2 s after the return.
+- In every round, the sites that lost calls through the pod are the sites whose endpoint on the pod was ready before that first failed call, and each of these endpoints turned not ready again.
+  An endpoint of the pod that turned ready later stayed ready, and its site lost no call through the pod.
+- The pattern is not one of the hosts with two interfaces alone: site other, whose host has one, is among the sites in four of the six rounds.
+  In round 3 of the gate and in round 2 of Task 3 its endpoint on the pod turned ready only after the first failed call, and its calls through the pod were all answered.
+- The lost calls of a pair site without an API gap are of this kind.
+  The 6 and 10 calls of pair-w1 in rounds 2 and 4 of Task 3, and the 5 of pair-w2 in round 2 of the later run, were all sent to that pod.
+- The pod's `gateway ready` line does not mark the start.
+  It came 0.3 and 0.4 s before the first failed call in two rounds, and 6.8 to 20.2 s after it in the four others.
+
+Worker-4's new pod logged `dial failed` and `port stopped passing` lines in each of the six rounds.
+The `dial failed` lines are as many as the calls through the pod that timed out in five of them (3, 10, 12, 8 and 15), and 9 for 10 calls in round 5 of Task 3.
+The pod logged neither line in the five other rounds on kindnet and in the nine on Cilium.
+Every other connect to the pod in the six rounds belongs to an answered call of a loop, or comes after the rollout's end, when the test itself calls every peer.
+What stops the pod from reaching the hosts was not looked into.
 
 ### The measurements on Cilium
 
@@ -1292,6 +1355,8 @@ Every peer answered 73.7 s, 193.7 s and 64.7 s after the return.
 - Round 1 still lost calls: pair-w1 had an API gap of 960 ms and lost 10 calls.
   Worker-4's new pod was Ready 998 ms before its endpoint of pair-w1 was ready, and the rollout took worker-1 at the pod's Ready.
   That is the mechanism of finding 1, between the returned node's new pod and the site's other server.
+  The pod's probes of the site's peer passed 12 ms before the pod was Ready, so the peer was back.
+  The open points still count the round among [the cases of loss 3](#the-cases-of-loss-3), because the rollout took the site's other server while the site's endpoint on the Ready pod was not ready.
 - In rounds 2 and 3 the DaemonSet took `next` early, 6254 and 6276 ms after the return.
   The site of `next` had no Ready pod on either server for 11997 and 14762 ms and no ready endpoint for 13006 and 15836 ms, and it lost 126 and 149 calls.
 - Round 2 shows the second loss of [Finding 3](#finding-3-a-returning-node) on pair-w3, whose `both_down_ms` is 0: an API gap of 17023 ms and 164 calls.
@@ -1378,19 +1443,24 @@ The runs of this plan differ from them in these points, and the logs win.
    It changes nothing in the cause of the early take.
 10. **The second loss of the returning node:** a Ready pod whose peers are not back, with endpoints as late as 129 to 192 s after the return.
     It was seen in 4 of the 12 rounds of Task 3, in both rounds of a later run on kindnet, in round 3 of the gate on kindnet and in round 2 of the gate on Cilium.
+    [The cases of loss 3](#the-cases-of-loss-3) lists them, with two more whose endpoint was only a short time behind its pod: one of 52 ms that cost no call, and round 1 of the gate on Cilium with 960 ms and 10 calls.
     Its timing on the remote's side was not looked into.
 11. **On kindnet, endpoints on worker-4's new pod that turned ready and then not ready again** before they were ready for good.
-    The raw events of Task 3's rounds on kindnet show it, and those on Cilium do not.
-    Round 3 of the gate on kindnet has its time line: see [the measurements of the gate](#the-measurements-on-kindnet).
-    The calls through that pod were answered for 4.2 s and then timed out for 15.6 s, from 0.3 s after the pod logged the end of its takeover.
-    The API showed the endpoints as ready for the first 9.7 s of that time.
-    Why the peers stopped answering through the pod was not looked into.
-    The three rounds of the gate on Cilium do not show it.
+    The raw events show it in 6 of the 11 rounds on kindnet and in none of the 9 on Cilium: rounds 2, 4 and 5 of Task 3, both rounds of the later run, and round 3 of the gate.
+    [The same pattern in the other rounds on kindnet](#the-same-pattern-in-the-other-rounds-on-kindnet) has the sites and the calls of each round.
+    Round 3 of the gate has its time line: see [the measurements of the gate](#the-measurements-on-kindnet).
+    The calls of the three pair sites through that pod were answered for 4.2 s.
+    Then they failed until the caller's node dropped the pod, 9.7 to 10.7 s after the first timeout: 15 calls timed out and one was reset.
+    The pod's probes passed again 15.6 s after the first timeout.
+    The API showed the endpoints as ready for the first 9.7 s after the first timeout.
+    In that round, site other's calls through the same pod were all answered; its endpoint on the pod turned ready after the first timeout.
+    In four of the five other rounds, site other lost calls through the pod as the pair sites did.
+    What stops the pod from reaching the hosts was not looked into.
 12. **On kindnet, a pair site without an API gap that still lost calls after the return:** pair-w1 lost 6 calls in round 2 and 10 in round 4 of Task 3, and pair-w2 lost 5 in round 2 of the later run.
-    Those rounds were not looked into.
-    In round 3 of the gate, the calls that failed outside an API gap were sent to worker-4's new pod while it did not serve (point 11).
-    Whether that explains the earlier rounds was not checked.
-    So the 5 to 15 lost calls of the site of `next` on kindnet are not, by themselves, the cost of the time without a server.
+    Measured since: the caller's node sent every one of these 21 calls to worker-4's new pod, in a round in which the site's endpoint on that pod turned ready and then not ready again (point 11).
+    In round 3 of the gate, the calls that failed outside an API gap were sent to that pod in the same way.
+    So these calls are the loss of point 11, and its cause is the open point.
+    The 5 to 15 lost calls of the site of `next` on kindnet are therefore not, by themselves, the cost of the time without a server.
 13. **The low windows under the 2 s buffer on Cilium.**
     Four of ten host-kill windows were below 160 ms, where K41 has 596 to 1934 ms.
     A change that arrives late in a buffer period that is already open would be applied sooner; that is a reading and was not tested.
@@ -1405,7 +1475,7 @@ The runs of this plan differ from them in these points, and the logs win.
 18. **Four calls of the gate's measurements on kindnet that timed out alone:** one in the hand-over measurement and three during the pauses of the returning-node measurement, see [the measurements of the gate](#the-measurements-on-kindnet).
     No hand-over was near them, and the node's connection tracking shows no connect for any of them.
     A name lookup without an answer would look like this; that is reasoned.
-    The loops of the gate's scenario tests on kindnet that expect no failed call lost none of their 5206 calls.
+    The ten call loops of `make test-e2e` that assert no failed call lost none of their 4224 calls on kindnet in the gate.
     It was not looked into.
 19. **The interface restart of `make test-stickiness` cost 9 calls on Cilium in the gate,** where the runs on record had 6 on Cilium and 3 or 4 on kindnet.
     It is one run, and the test asserts the end state only.
@@ -1477,7 +1547,7 @@ After the gate no kind cluster, no paused node and no container of the tests was
    |---|---|---|---|
    | A. `minReadySeconds` on the DaemonSet | **Measured:** with 3 s no API gap and no failed call, in 10 rollouts of the investigation (7 adjacent) and 4 of this plan (2 adjacent), on Cilium; the new endpoint was ready 1877 to 3851 ms before the old one left. Not measured: 2 s, kindnet, and a new pod whose first probe fails. | **Reasoned** from the source: no change. The returned node is not in the DaemonSet's count until its new pod exists, whatever makes a pod available. | **Reasoned** from measured times: the endpoints of the five lossy cases of Task 3 were ready 12 to 171 s after their pod's Ready, more than a wait of some seconds covers. |
    | B. The pod is Ready only when the endpoints of its sites are written with a probe result | **Measured** for the same condition in another place: a forced hand-over that waited for the endpoint had no gap and lost nothing, in 8 rounds of the investigation and 3 of this plan, on Cilium. **Reasoned:** a readiness of the pod that waits for the same would make the DaemonSet wait likewise. No run changed the pod's readiness. | **Reasoned:** no change, for the reason of row A. | **Reasoned:** an endpoint that is written as not ready, because its peer is not back, still lets the pod be Ready. |
-   | C. The leaving pod keeps its endpoint serving while it terminates | Not measured. **Read:** the leaving pod serves for 5 s after it deleted its slices (K35), and the flows of the investigation show connects reaching it until the caller's node dropped it. **Reasoned:** the longest wait of an endpoint behind its pod was 1941 ms, less than those 5 s. Whether each data plane sends connects to an endpoint that is serving and terminating, when no ready one is left, was not verified. | **Reasoned** from measured times: the site of `next` had no ready endpoint for 9.7 to 15.8 s, longer than the 5 s. | **Reasoned** from measured times: the gaps were 0.96 to 17.0 s in the eleven cases on record, and nine of them were longer than the 5 s. |
+   | C. The leaving pod keeps its endpoint serving while it terminates | Not measured. **Read:** the leaving pod serves for 5 s after it deleted its slices (K35), and the flows of the investigation show connects reaching it until the caller's node dropped it. **Reasoned:** the longest wait of an endpoint behind its pod was 1941 ms, less than those 5 s. Whether each data plane sends connects to an endpoint that is serving and terminating, when no ready one is left, was not verified. | **Reasoned** from measured times: the site of `next` had no ready endpoint for 9.7 to 15.8 s, longer than the 5 s. | **Reasoned** from measured times: the gaps were 0.96 to 17.0 s in the eleven cases on record that lost calls, and nine of them were longer than the 5 s; see [The cases of loss 3](#the-cases-of-loss-3). |
    | D. A slice is written at once when its state changes | Not measured. **Read** (K40): in 89 of 95 new pods the endpoint turned ready 1.00 to 1.02 s after `port passes`, the wait for the next slice round. **Reasoned:** the gap shrinks by up to that second and stays where the pod is Ready before its probe has passed. | **Reasoned:** no change. | **Reasoned:** the endpoint is ready up to a second sooner, of 12 to 171 s. |
    | E. A rollout that the operator drives itself, with the update strategy `OnDelete`: it takes a server only when each of its sites has another server that serves it | **Measured** for one site: the forced hand-overs ran with `OnDelete` and, when they waited for the other server's endpoint, had no gap and lost nothing (the 8 and 3 rounds of row B). | **Reasoned:** the condition does not use the DaemonSet's count, so it would hold `next` back while the returned node's endpoint is not ready. No run. | **Reasoned:** the same condition covers an endpoint that is not ready. **Measured** against a condition that reads the API alone: in round 3 of the gate on kindnet the rollout took worker-1 while the API showed pair-w1's endpoint on the returned node's new pod as ready, and the calls through it timed out. What such a rollout does for a site that has no other server, or whose other peer does not come back, is open. No run. |
 
@@ -1497,3 +1567,31 @@ After the gate no kind cluster, no paused node and no container of the tests was
    The spec's "Rollouts and outages" says that the DaemonSet updates one server at a time, and that callers of sites with peers on other servers see no failed calls; this record leaves both sentences as they are.
 5. **The calls C85 to C95 of the plan.**
    The plan asks the maintainer to check them, and the pull request lists them.
+
+### The cases of loss 3
+
+The cases of loss 3 on record, from the `measure: returning` lines of every returning-node round.
+A case is a pair site with an API gap after the return, unless it is the site of `next` in a round in which the DaemonSet did not wait: that gap is loss 2.
+
+| Run | CNI | Round | Site | `api_gap_ms` | `failed_return` |
+|---|---|---|---|---|---|
+| Task 3 | kindnet | 4 | pair-w3 | 52 | 0 |
+| Task 3 | kindnet | 5 | pair-w2 | 13887 | 11 |
+| Task 3 | kindnet | 6 | pair-w1 | 13896 | 9 |
+| Task 3 | kindnet | 6 | pair-w2 | 12017 | 8 |
+| Task 3 | Cilium | 2 | pair-w1 | 11954 | 116 |
+| Task 3 | Cilium | 5 | pair-w2 | 15034 | 144 |
+| The later run | kindnet | 1 | pair-w3 | 7908 | 23 |
+| The later run | kindnet | 2 | pair-w1 | 5911 | 4 |
+| The gate | kindnet | 3 | pair-w1 | 6000 | 10 |
+| The gate | kindnet | 3 | pair-w3 | 1734 | 6 |
+| The gate | Cilium | 1 | pair-w1 | 960 | 10 |
+| The gate | Cilium | 2 | pair-w3 | 17023 | 164 |
+
+Eleven of the twelve cases lost calls, and the one with a gap of 52 ms lost none.
+Two cases are the mechanism of finding 1 at the returned node: the probe of the site's peer had passed before the pod was Ready, and the endpoint was ready after the pod.
+In the case of 52 ms the probe passed 923 ms before the pod's Ready and the endpoint was ready 83 ms after it.
+In round 1 of the gate on Cilium, where the DaemonSet had waited and the site is that of `next`, they were 12 ms and 998 ms.
+The ten others have gaps of 1.7 to 17.0 s.
+In round 3 of the gate on kindnet, the rollout took pair-w1's other server while the API showed the site's endpoint on the Ready pod as ready and the pod's dials to the site's host timed out.
+The gap of 6000 ms opened when the pod's probes withdrew that endpoint.
