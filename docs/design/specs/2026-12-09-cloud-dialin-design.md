@@ -1167,12 +1167,25 @@ Three layers, each used for what only it can prove.
     expectation of no failed call for a site with two servers; one remote
     host with two WireGuard interfaces that loses a zone; two such hosts
     crosswise over the zones that lose a zone and then one host. Every
-    failover is checked in two steps: the server's slice of the site is
-    gone or not ready within 15 s of the fault, and then calls in a row
-    answer from the servers that are left within 5 s. Result: all pass
-    with kindnet. With Cilium the two rollouts of the gateway pods lost
-    calls to the site with two servers (5 to 19 calls in three of four
-    rollouts), and the crosswise test lost one call in one of two runs.
+    failover is checked in three steps: the server's slice of the site is
+    gone or not ready within 15 s of the fault; the caller's node holds
+    none of the gone pods as a backend of the site's Service within 3 s
+    of the slice's change; and calls in a row answer from the servers
+    that are left within 5 s of that change. The node step reads the
+    caller's node: Cilium's load-balancing map or kube-proxy's rules.
+    Result of plan 4c: all pass with kindnet. With Cilium the two
+    rollouts of the gateway pods lost calls to the site with two servers
+    (5 to 19 calls in three of four rollouts), and the crosswise test
+    lost one call in one of two runs. The causes are in the
+    [plan 4c findings](../milestones/2026-12-m4c-findings.md). A rollout
+    that takes a site's two servers one right after the other can leave
+    the API without a ready endpoint of the site, for up to 1.7 s in the
+    runs on record and with both CNIs. Nothing remedies that yet, so the
+    two rollout tests can fail with both CNIs. The lost call of the
+    crosswise test was a weakness of the test's settle step, which the
+    node step solves. In the gate of the follow-up plan all tests passed
+    with both CNIs; with Cilium neither of the two rollouts took the
+    site's two servers one right after the other.
   - `make test-stickiness`, on demand: three tests that measure instead
     of asserting a target. They assert the end state only: the site
     answers through the peer again within 240 s, and exactly one pod
@@ -1197,6 +1210,14 @@ Three layers, each used for what only it can prove.
     and no remote, against a bound of half the chart's memory limit. The
     peak was 52.9 MiB to 65.2 MiB in six runs, and the chart's limit
     became 192Mi.
+  - `make test-measure`, on demand: four measurements that print
+    `measure:` lines and assert the end state only. They record a
+    rollout's hand-overs, a forced hand-over between a site's two
+    servers, the time the caller's node needs to follow a change of an
+    EndpointSlice, and a rollout that meets a returning node, with three
+    sites that each have a peer on that node. The
+    [plan 4c findings](../milestones/2026-12-m4c-findings.md) hold their
+    numbers.
 
 ### Packaging and project
 
@@ -1339,6 +1360,19 @@ why write access to slices is a sensitive permission (CVE-2021-25740).
     causes trouble.
   - Plan 4c is executed without a review of the plan first; its calls are
     checked with the pull request.
+- On 2026-12-28, for the
+  [follow-up plan to plan 4c](../plans/2026-12-28-p4c-findings.md#decided-by-the-maintainer-on-2026-12-28):
+  - Pull request 12 stays a draft. The cause of the lost calls of a
+    rollout is established first; then the maintainer decides how the
+    rollout waits. That decision is pending.
+  - The lost call after the settle step must be solved.
+  - The returning node: at least tests are added; then its relevance is
+    looked at; then the maintainer decides anew.
+  - The controller's memory limit of 192Mi and its request of 96Mi stand.
+  - Plan files need not follow the documentation style rules as long as
+    they are not part of the published documentation.
+  - The labels `e2e` and `e2e-cilium` exist in the repository and are on
+    pull request 12.
 
 ## Calls made while designing (please check)
 

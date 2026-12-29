@@ -8,6 +8,8 @@ File and symbol names refer to the head of branch `test/p4c-e2e`.
 Plan 4c changed no file under `internal/`, `cmd/` or `api/`.
 In the chart it changed the controller's memory limit and request.
 Every statement about the operator therefore describes v0.1.0 with the fixes of pull requests 6 to 11.
+The [follow-up plan](2026-12-28-p4c-findings.md) for the findings changed tests and records only.
+Its results are in the [plan 4c findings](../milestones/2026-12-m4c-findings.md).
 
 ## Findings of plan 4c
 
@@ -15,43 +17,52 @@ Each finding is a behaviour that a run showed.
 Plan 4c changed none of them, except the memory limit of finding 4.
 Each row says what a run showed, what is not established, and what is to decide.
 The numbers and the timelines are in the [results](../milestones/2026-12-m4c-e2e.md#findings), under the heading that the row links.
+Findings 1 to 4 hold the state after the follow-up plan and after the maintainer's decisions of 2026-12-28.
 
-1. **On Cilium, a rollout of the gateway pods loses calls to a site with two servers.**
-   Three of four rollouts lost calls at the moment the DaemonSet took the site's second server: see [the finding](../milestones/2026-12-m4c-e2e.md#on-cilium-a-rollout-of-the-gateway-pods-loses-calls-to-a-site-with-two-servers).
-   No run on kindnet lost a call to that site.
-   Four runs on kindnet showed samples without a ready endpoint of the site at that moment, as two of the failed runs on Cilium did.
-   On Cilium, the one rollout that lost no call showed the same samples at that moment as one of the three that lost calls.
-   `TestRolloutLosesNoCall` and `TestRolloutWaitsForADownNode` assert no failed call and fail on Cilium.
-   Not established: the cause, and why kindnet lost no call in that state.
-   One candidate is the time between a new pod's Ready and the readiness of its endpoint for the site.
-   The other is the time until the caller's node has the new endpoint in its data plane.
-   The spec's "Rollouts and outages" says that callers of sites with peers on other servers see no failed calls.
-   To decide: how a rollout waits until the new pod serves the site's callers.
-   To decide: what the spec says and what the two tests assert until then.
-2. **On Cilium, one call failed right after the calls had settled on the last host.**
-   `TestCrosswiseHostsSurviveAZoneAndAHost` lost one call in one of two runs on Cilium: see [the finding](../milestones/2026-12-m4c-e2e.md#on-cilium-one-call-failed-right-after-the-calls-had-settled-on-the-last-host).
-   The call failed about 0.3 s after the slice's change, inside the 5 s that the settle step gives the caller's node.
-   With two backends left, 3 calls in a row can all reach the live one while the other is still listed.
-   Not established: which pod closed the connection.
-   To decide between two readings.
-   By the first, this is a lost call where the test asserts none.
-   By the second, the settle step is too weak for a site with two backends left.
+1. **A rollout of the gateway pods loses calls to a site with two servers.**
+   The cause is established, and the remedy is pending the maintainer's decision: see [Finding 1](../milestones/2026-12-m4c-findings.md#finding-1-a-rollout-loses-calls-to-a-site-with-two-servers).
+   The DaemonSet takes the next node as soon as the last new pod is Ready, and a gateway pod is Ready before its endpoint for a site is.
+   When the two nodes are the site's two servers, the API shows no ready endpoint of the site for a time: up to 1671 ms in the runs on record.
+   The gap does not depend on the CNI.
+   On Cilium every call fails while the caller's node holds no backend; on kindnet a loop loses one or two calls at the most.
+   Of the two candidates of the plan 4c results, the first is the cause, and the second decides how long the loss lasts.
+   Nothing remedies it yet.
+   `TestRolloutLosesNoCall` and `TestRolloutWaitsForADownNode` keep their assertion and can fail by this cause on both CNIs.
+   C95 of the [follow-up plan](2026-12-28-p4c-findings.md) says when such a failure is no new finding.
+   To decide: the remedy.
+   The candidates are the four of the follow-up plan and a fifth that the returning node's measurement raises:
+   - `minReadySeconds` on the DaemonSet;
+   - the pod reports Ready only when the endpoints of its sites are written with a probe result;
+   - the leaving pod keeps its endpoint serving while it terminates;
+   - a slice is written at once when its state changes, instead of at the next round;
+   - a rollout that the operator drives itself, with the update strategy `OnDelete`, which takes a server only when each of its sites has another server that serves it.
+
+   The [open points of the findings record](../milestones/2026-12-m4c-findings.md#open-points-for-the-maintainer) say per candidate what a measurement shows and what is only reasoned.
+   The record recommends none.
+   To decide: what the spec says, and whether the two tests may fail until the remedy exists.
+2. **A call failed right after the calls had settled.**
+   Solved by the node step of the failover helper: see [Finding 2](../milestones/2026-12-m4c-findings.md#finding-2-a-call-fails-right-after-the-calls-have-settled).
+   The cause was a weakness of the test's settle step, on both CNIs: N answered calls in a row do not show that the caller's node has dropped the gone pod.
+   The helper now waits until the caller's node holds none of the gone pods, within 3 s of the slice's change (C85).
+   For the one original run on Cilium the cause is likely and not established: that run had no recorder.
+   To decide: the limit of 3 s, see [open points](#open-points-of-plan-4c).
 3. **A returning node lets the DaemonSet take a second gateway server.**
-   A rollout that waits for a down node replaces no healthy pod while the node is down.
-   When the node returns, the DaemonSet on kindnet deletes the next node's pod while the returned node has no live pod yet.
-   A live pod is one that is not being deleted.
-   Two of four gateway servers were then without a ready pod, in every run on kindnet and in no run on Cilium: see [the finding](../milestones/2026-12-m4c-e2e.md#a-returning-node-lets-the-daemonset-take-a-second-gateway-server).
-   Fact K28 of the plan does not say this.
+   Measured, and the decision is pending: see [Finding 3](../milestones/2026-12-m4c-findings.md#finding-3-a-returning-node).
+   On both CNIs the DaemonSet took the next node while the returned node had no ready pod, in 5 of 6 rounds each.
+   A site with one server on each of the two nodes had no ready endpoint for 9.7 to 15.8 s and lost 5 to 15 calls on kindnet and 92 to 150 on Cilium.
+   The reason is in the DaemonSet controller's source: a pod that is terminal and has a deletion timestamp does not count as unavailable.
+   `maxUnavailable: 1` is therefore no promise that a site keeps a server while a node returns.
+   The plan 4c results said that the two CNIs differ; the measurement did not confirm that.
+   A second loss showed in 4 of the 12 rounds: the rollout took a site's other server when the returned node's new pod was Ready but did not serve the site yet.
+   A Ready gateway pod does not mean that its peers are back.
    The spec's "Rollouts and outages" says that the DaemonSet updates one server at a time.
-   `TestRolloutWaitsForADownNode` asserts on site acme, which has no peer on the down node, and logs the number.
-   Not established: why the two CNIs differ.
-   To assess: whether a site with one peer on the returning node and one on the node that the DaemonSet takes next loses calls.
-   To decide then: whether the operator guards against it, and whether the test asserts it.
+   `TestMeasureReturningNode` measures both losses and asserts the end state only.
+   To decide: whether the operator guards against the two losses, and whether a test asserts on them.
 4. **The controller's memory at the capacity target exceeded half the limit of 128Mi.**
    One run of five peaked above 64 MiB: see [the controller's memory](../milestones/2026-12-m4c-e2e.md#the-controllers-memory).
    Plan 4c raised the limit to 192Mi and the request to 96Mi, by the rule of its Task 9.
+   The maintainer decided on 2026-12-28 that the two numbers stand.
    Not established: why the peak differs from run to run, and what live tunnels add.
-   To decide: see [open points](#open-points-of-plan-4c).
 5. **`dialin_peer_endpoint_changes_total` does not count a move to another pod.**
    The counter counts per pod, and a pod's first endpoint of a peer is no change.
    After a move by interface restart it read 0, while the remote changed its endpoint once: see [the two readings](../milestones/2026-12-m4c-e2e.md#the-two-readings-of-one-endpoint-change).
@@ -67,23 +78,108 @@ The numbers and the timelines are in the [results](../milestones/2026-12-m4c-e2e
 
 The maintainer decides these.
 The [results](../milestones/2026-12-m4c-e2e.md#open-points-for-the-maintainer) list them with their numbers.
+The first five points hold the state after the follow-up plan, and the [findings record](../milestones/2026-12-m4c-findings.md#open-points-for-the-maintainer) lists them with its numbers.
 
-- **The rollout on Cilium** (finding 1).
-  The cause is not established.
-  `make test-e2e` does not pass on Cilium while a rollout loses calls there.
-  The weekly e2e job runs it on kindnet and on Cilium.
-- **The lost call of the crosswise test on Cilium** (finding 2).
-- **A second gateway server without a ready pod** when a node returns (finding 3): assess, then decide.
+- **The remedy for the rollout's loss** (finding 1).
+  The cause is established, and nothing remedies it yet.
+  `make test-e2e` can fail on both CNIs while a rollout loses calls.
+  By the investigation's numbers, a run of the two rollout tests on Cilium loses no call with odds of about 0.45; that is reasoned from 9 lossy of 16 adjacent hand-overs.
+  On kindnet the call loop of the two tests lost one call in 2 of 10 rollouts.
+  The weekly e2e job runs `make test-e2e` on kindnet and on Cilium.
+  The maintainer decides the remedy, and whether the two rollout tests may fail until it exists.
+- **The node step's limit of 3 s** (finding 2, C85 of the follow-up plan).
+  The longest wait of the step on record is 1.1 s on kindnet and 0.4 s on Cilium without a change to the cluster, and 1.9 s on Cilium with the agent's buffer at 2 s.
+  The maintainer confirms or changes the limit.
+- **A second gateway server without a ready pod** when a node returns (finding 3).
+  The measurement is done.
+  The maintainer decides whether the operator guards against the two losses, and whether a test asserts on them.
   The spec's "Rollouts and outages" says that the DaemonSet updates one server at a time.
+- **The calls C85 to C95** of the [follow-up plan](2026-12-28-p4c-findings.md#calls-made-while-planning-please-check).
+  The plan asks the maintainer to check them.
 - **The controller's memory limit.**
   Plan 4c raised it from 128Mi to 192Mi, and the request from 64Mi to 96Mi.
-  The maintainer confirms or changes the two numbers.
+  The maintainer decided on 2026-12-28 that both stand.
   The chart sets no Go memory limit, which is another way to bound the working set.
 - **The candidate fixes of risk 6.**
   The plan delivers the data and decides nothing.
 - **The reading of "one endpoint change"** in the spec's expectation for a move by interface restart (finding 5).
 - **`TestChangingOneSiteKeepsAnother` on kindnet** needed 118.7 s of its 150 s in the gate's run, for a site that was created again.
   The other runs on record needed 16.4 s to 18.1 s, a later run on kindnet on the final code among them.
+
+## Not determined by the investigation and the follow-up plan
+
+The [findings record](../milestones/2026-12-m4c-findings.md#what-is-not-determined) lists these points with their numbers.
+Each row says what would determine it, where that is known.
+
+- **The odds of an API gap on the CI runner** (finding 1).
+  Its earlier logs sample once a second.
+  The two rollout tests now log their hand-over, so its next runs show it.
+- **`minReadySeconds: 2`,** and a new pod whose first probe fails.
+  A wait of 3 s left 1877 ms at the least.
+  `E2E_MEASURE_MIN_READY=2 make test-measure` runs the first; the second needs a remote that is slow to answer after a takeover.
+- **Why an endpoint is ready 1.0 s after `port passes`** (K40 of the follow-up plan).
+  It is read from the numbers and the two loops of 1 s; a test of it needs a change of code.
+- **The two experiments on kindnet** that closed the API gap on Cilium: the hand-over that waits for the endpoint, and `minReadySeconds`.
+  `E2E_MEASURE_HANDOVER_WAIT=slice-ready` and `E2E_MEASURE_MIN_READY=3` with `make test-measure CNI=kindnet` run them.
+- **Two mechanisms on kindnet that are read** (K37).
+  A connect to a Service without a backend is refused only after about a second.
+  A connect that is neither refused nor translated while kube-proxy swaps its rules times out after 2 s; that was seen twice.
+  A packet capture on the caller pod's interface, and kube-proxy's source, would decide them.
+- **The one lag of 1255 to 1283 ms on Cilium** (K36).
+  Its cause was not looked for.
+- **Acme's window in a zone outage on kindnet.**
+  The investigation derived it as short; the runs of the follow-up plan measured it short and also at about a second.
+  What decides between the two was not looked into.
+- **The windows on the CI runner.**
+  The `measure: window` lines of its runs now show them; no run of the CI runner on this branch is on record yet.
+- **Why the returned node's new pod exists only 3 to 4 s after its old pod has left the API** (finding 3).
+  A reading of the DaemonSet controller's source: the node still carries the unreachable taint with the effect NoSchedule.
+  One round with a watch on the node's taints would settle it.
+  It changes nothing in the cause of the early take.
+- **The second loss of the returning node:** a Ready pod whose peers are not back, with endpoints as late as 129 to 192 s after the return.
+  Its timing on the remote's side was not looked into.
+- **On kindnet, endpoints on the returned node's new pod that turned ready and then not ready again.**
+  One round of the gate has the time line: the calls through that pod were answered for 4.2 s and then timed out for 15.6 s, and the API showed the endpoints as ready for the first 9.7 s of that time.
+  The rollout took a site's other server in that time.
+  Why the peers stopped answering through the pod was not looked into.
+  A round that also records the WireGuard state of the new pod and of the remote hosts would show which side stopped.
+- **On kindnet, a pair site without an API gap that still lost calls after the return.**
+  In that round of the gate, such calls were sent to the returned node's new pod while it did not serve.
+  The earlier rounds were not looked into.
+  The lost calls of the site of the next node on kindnet are therefore not, by themselves, the cost of the time without a server.
+- **Four calls of the gate's measurements on kindnet that timed out alone,** with no hand-over near them.
+  The node's connection tracking shows no connect for any of them.
+  A record of the caller pod's name lookups would show whether a lookup stalled.
+  Not looked into.
+- **The low windows under the 2 s buffer on Cilium.**
+  Four of ten host-kill windows were below 160 ms, where the investigation had 596 to 1934 ms.
+  Not tested.
+- **Two paths that no run showed:** the node step's message when the reader's call into the node stalls at the deadline, and the path of `TestMeasureReturningNode` on which a peer does not answer in time.
+- **The reader on a third data plane.**
+  kube-proxy in its IPVS mode has the chain that the reader looks for, and the reader would read nothing there.
+  The test then fails at its node step and not at its start.
+- **The one original run of finding 2** on Cilium, whose cause is likely and not established.
+- **Two splits of the investigation that are far from one in two,** taken for chance without a test.
+
+## Open points of the test code after the follow-up plan
+
+The follow-up plan added the reader of a node's backends, the recorder and four measurements.
+These points stay open in them.
+File names refer to the head of branch `test/p4c-e2e`.
+
+- **`e2e/restart/measure_record.go` holds four concerns in about 1300 lines:** the recorder with its events file, the API watch with the quantities of the `measure:` lines, the text sources, and the call loops.
+  A `refactor:` commit splits it before a remedy adds to it.
+- **Code that repeats itself:** the two list-and-watch closures of `watchAPI` in `e2e/restart/measure_record.go`, and `setMinReadySeconds` beside `patchDaemonSet` in `e2e/restart/measure_test.go`.
+- **The reader runs on after the node step** until the failover helper returns.
+  It takes 0.82 of a core on the caller's node with Cilium and 0.25 with kube-proxy, for 7 to 14 s a use.
+- **The reader's start has no second try.**
+  One failed call into the node fails a test of the gate, with a clear message.
+- **`make test-measure` has a timeout of 90 minutes.**
+  About 20 rounds of the returning-node measurement pass it.
+- **A round of `TestMeasureDataplaneLag` is refused for a new list of the pods' watch,** although its numbers use the slices' events only.
+- **`TestMeasureDataplaneLag` prints its lines after its last round.**
+  A failure in a later round loses the lines of the rounds before; the three other measurements print them.
+- **`apiGap` gives the window's start as `gap_at`** for a gap that is already open there.
 
 ## Not in plan 4c
 
@@ -112,6 +208,7 @@ The plan left these out by its own list.
 - **The controller's memory on Cilium.**
   `make test-controller-memory` ran on kindnet only.
 - **A site whose peers are on the returning node and on the node that the DaemonSet takes next** (finding 3).
+  `TestMeasureReturningNode` of the follow-up plan measures it, and no test asserts on it.
 
 ## Deferred review findings of plan 4c
 
@@ -147,9 +244,9 @@ None changes what a test asserts unless it says so.
     `e2e/restart/hosts.go` and `e2e/restart/fixtures.go`: run, wait for `/tmp/ready`, inspect.
 12. **`entrypoint.sh` reads `Address` after `wg-quick up`** (Task 4).
     `e2e/remote/entrypoint.sh`: a file without an `Address` line fails inside `wg-quick` first.
-13. **The waits for several slices run one after another** (Task 5).
-    `e2e/restart/calls.go`, `awaitFailover`: the logged time of a slice that went earlier is an upper bound.
-    A slice that was gone before its wait began prints `(none seen)`.
+13. **The waits for several slices ran one after another** (Task 5).
+    Done by the follow-up plan: the slice step of `awaitFailover` in `e2e/restart/calls.go` polls the slices of all faulty nodes in one loop every 50 ms (C87).
+    A slice that was gone at the first poll still prints `(none seen)`.
 14. **A new `require.Len` runs while a node is paused** (final review).
     `e2e/restart/rollout_test.go`, `TestRolloutWaitsForADownNode`: the check of the live pods before the setting change fails without the diagnostics of `failPaused`.
     The cleanup still unpauses the node.
