@@ -177,6 +177,28 @@ func TestRolloutOfTheControllerLosesNoCall(t *testing.T) {
 	assert.Equal(t, before, h.gatewayPodUIDs(t), "the gateway pods' UIDs by node: the controller's restart replaces none")
 }
 
+// TestRolloutHandsOverBetweenASitesServers forces what a rollout does in one
+// order of two (K38): it takes acme's two servers one right after the other
+// (C98). The order of a rollout is random, so the other rollout tests do not
+// show this hand-over in every run. With the controller scaled to 0 and the
+// update strategy OnDelete, each of four rounds deletes the gateway pod on
+// one of acme's servers, waits until the API shows the new pod Ready, and
+// deletes the pod on the other server at once, as the DaemonSet does (K33);
+// the order is swapped each round. In every round acme must lose no call, on
+// port 80 and on port 81, and the API must show a ready endpoint of acme all
+// the time: the line's api_gap_ms is 0. TestMeasureHandover measures the same
+// rounds.
+func TestRolloutHandsOverBetweenASitesServers(t *testing.T) {
+	for i, r := range setup(t).forceHandovers(t, 4, waitPodReady, 0) {
+		assert.Zero(t, r.failed80, "round %d: site acme loses no call on port 80 when its two servers are replaced "+
+			"one right after the other", i+1)
+		assert.Zero(t, r.failed81, "round %d: site acme loses no call on port 81 when its two servers are replaced "+
+			"one right after the other", i+1)
+		assert.Zero(t, r.apiGap.Milliseconds(), "round %d: api_gap_ms, the longest time in which the API shows "+
+			"no ready endpoint of site acme", i+1)
+	}
+}
+
 // startHandoverLog starts a recorder of the API. The function it returns
 // logs, for the rollout since from, how the rollout handed acme from one of
 // its servers to the other, with the keys of TestMeasureRollout's line and
