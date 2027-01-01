@@ -173,37 +173,48 @@ func TestMeasureRollout(t *testing.T) {
 	}
 }
 
-// handoverRound is a round of TestMeasureRollout or TestMeasureHandover that
-// is done: the head of its line, and its time.
+// handoverRound is a round of TestMeasureRollout or of forceHandovers that is
+// done: the head of its line, and its time.
 type handoverRound struct {
 	head     string
 	from, to time.Time
 }
 
-// finishHandovers ends TestMeasureRollout and TestMeasureHandover, which
-// defer it: by C90 the lines are the record, and a round that fails the test
-// must not take the lines of the rounds done with it. It collects the two
-// call loops against acme, prints the line of each of rounds (logRound),
-// stops the recorder, and logs the loops' totals after totals and the spans
-// of their failed calls.
-func (r *recorder) finishHandovers(t *testing.T, rounds []handoverRound, totals string, slow, fast *callLoopRec) {
+// handoverResult holds what the line of a round says: the hand-over of acme,
+// and how many calls of the loops on port 80 and on port 81 failed in the
+// round.
+type handoverResult struct {
+	handoverStats
+	failed80, failed81 int
+}
+
+// finishHandovers ends TestMeasureRollout and forceHandovers, which defer it:
+// by C90 the lines are the record, and a round that fails the test must not
+// take the lines of the rounds done with it. It collects the two call loops
+// against acme, prints the line of each of rounds (logRound), stops the
+// recorder, and logs the loops' totals after totals and the spans of their
+// failed calls. It returns the result of each of rounds.
+func (r *recorder) finishHandovers(t *testing.T, rounds []handoverRound, totals string,
+	slow, fast *callLoopRec) []handoverResult {
 	t.Helper()
 	slow.collect(r)
 	fast.collect(r)
+	results := make([]handoverResult, 0, len(rounds))
 	for _, rd := range rounds {
-		r.logRound(t, rd.head, rd.from, rd.to, slow, fast)
+		results = append(results, r.logRound(t, rd.head, rd.from, rd.to, slow, fast))
 	}
 	r.stop()
 	t.Logf("measure: %s acme80_ok=%d acme80_failed=%d acme81_ok=%d acme81_failed=%d", totals, slow.ok,
 		slow.failed, fast.ok, fast.failed)
 	logFailSpans(t, slow)
 	logFailSpans(t, fast)
+	return results
 }
 
 // logRound prints the line of one round: head, the hand-over of acme from
-// from to to, and the calls of the two loops that failed in it. A round
-// whose line cannot be computed fails the measurement.
-func (r *recorder) logRound(t *testing.T, head string, from, to time.Time, slow, fast *callLoopRec) {
+// from to to, and the calls of the two loops that failed in it. It returns
+// the same. A round whose line cannot be computed fails the test.
+func (r *recorder) logRound(t *testing.T, head string, from, to time.Time, slow, fast *callLoopRec) handoverResult {
 	t.Helper()
 	stats := r.handover(siteName, from, to)
 	failed80, total80, errs80 := slow.failedIn(from, to)
@@ -217,6 +228,7 @@ func (r *recorder) logRound(t *testing.T, head string, from, to time.Time, slow,
 		t.Logf("measure: %s %s failed_80=%d failed_81=%d errors=%s", head, stats, failed80, failed81,
 			errorCounts(errs80, errs81))
 	}
+	return handoverResult{handoverStats: stats, failed80: failed80, failed81: failed81}
 }
 
 // logFailSpans logs the failed calls of a loop as spans: failed calls less
@@ -266,31 +278,19 @@ func (h *harness) setMinReadySeconds(t *testing.T, seconds int32) {
 	t.Logf("measure: DaemonSet %s has spec.minReadySeconds %d", daemonSetName, seconds)
 }
 
-// The signs of a new pod that TestMeasureHandover can wait for.
+// The signs of a new pod that forceHandovers can wait for.
 const (
 	waitPodReady   = "pod-ready"
 	waitSliceReady = "slice-ready"
 )
 
 // TestMeasureHandover replaces acme's two servers by hand, one right after
-// the other, E2E_MEASURE_ROUNDS times (default 3). It scales the controller
-// to 0 and sets the DaemonSet's update strategy to OnDelete, so that the
-// order and the moment of each delete are the measurement's. It deletes
-// worker-1's pod, waits for the new pod's sign named by
-// E2E_MEASURE_HANDOVER_WAIT, waits E2E_MEASURE_HANDOVER_DELAY_MS more, and
-// deletes worker-3's pod; the next round takes the two in the other order.
-//
-//	pod-ready    the API shows the new pod Ready (what the DaemonSet waits for)
-//	slice-ready  the API shows the new pod's endpoint of acme ready
-//
-// Per round it prints
-//
-//	measure: handover round=<i> wait=<pod-ready|slice-ready> delay_ms=<n> <hand-over> failed_80=<n> ...
-//
-// with the keys of TestMeasureRollout's line. It is an experiment on the
-// cause of a rollout's lost calls: the product's rollout is
-// TestMeasureRollout's. The controller and the update strategy are set back
-// when it ends.
+// the other, E2E_MEASURE_ROUNDS times (default 3), with forceHandovers, which
+// prints a line per round. E2E_MEASURE_HANDOVER_WAIT names the new pod's sign
+// that a round waits for (default pod-ready) before it deletes the second
+// pod, and E2E_MEASURE_HANDOVER_DELAY_MS the time that it waits more. It is
+// an experiment on the cause of a rollout's lost calls: the product's rollout
+// is TestMeasureRollout's.
 func TestMeasureHandover(t *testing.T) {
 	rounds := measureRounds(t, 3)
 	delay := time.Duration(envInt(t, "E2E_MEASURE_HANDOVER_DELAY_MS", 0)) * time.Millisecond
@@ -301,7 +301,33 @@ func TestMeasureHandover(t *testing.T) {
 	if waitFor != waitPodReady && waitFor != waitSliceReady {
 		t.Fatalf("E2E_MEASURE_HANDOVER_WAIT=%q, want %s or %s", waitFor, waitPodReady, waitSliceReady)
 	}
-	h := setup(t)
+	setup(t).forceHandovers(t, rounds, waitFor, delay)
+}
+
+// forceHandovers replaces acme's two servers by hand, one right after the
+// other, rounds times, under two call loops against acme as
+// TestMeasureRollout runs them. It scales the controller to 0 and sets the
+// DaemonSet's update strategy to OnDelete, so that the order and the moment
+// of each delete are the test's. It deletes worker-1's pod, waits for the new
+// pod's sign waitFor, waits delay more, and deletes worker-3's pod; the next
+// round takes the two in the other order. A round ends 15 s after both
+// servers are ready again.
+//
+//	pod-ready    the API shows the new pod Ready (what the DaemonSet waits for)
+//	slice-ready  the API shows the new pod's endpoint of acme ready
+//
+// It returns the result of each round, and per round it prints
+//
+//	measure: handover round=<i> wait=<pod-ready|slice-ready> delay_ms=<n> <hand-over> failed_80=<n> ...
+//
+// with the keys of TestMeasureRollout's line. The loops run through all
+// rounds and their calls are read when they have ended, so the lines and the
+// results come after the last round. A round whose line cannot be computed
+// fails the test. The controller and the update strategy are set back when
+// the test ends.
+func (h *harness) forceHandovers(t *testing.T, rounds int, waitFor string,
+	delay time.Duration) (results []handoverResult) {
+	t.Helper()
 	ctx := t.Context()
 	h.waitSiteSlices(t)
 
@@ -327,7 +353,8 @@ func TestMeasureHandover(t *testing.T) {
 	var done []handoverRound
 	begun := 0
 	defer func() {
-		rec.finishHandovers(t, done, fmt.Sprintf("handovers=%d wait=%s delay=%s", begun, waitFor, delay), slow, fast)
+		results = rec.finishHandovers(t, done,
+			fmt.Sprintf("handovers=%d wait=%s delay=%s", begun, waitFor, delay), slow, fast)
 	}()
 	sleep(t, 5*time.Second)
 
@@ -371,6 +398,7 @@ func TestMeasureHandover(t *testing.T) {
 			from: from, to: time.Now(),
 		})
 	}
+	return results // set by the deferred tail
 }
 
 // patchDaemonSet merges patch into the gateway's DaemonSet.
