@@ -181,14 +181,14 @@ func (h *harness) startRecorder(t *testing.T, name string, services ...string) *
 	return r
 }
 
-// tryRecorder starts a recorder of the API alone, for a test that logs its
-// hand-over and whose verdict the recorder must not change (C91): it
-// returns the error instead of failing the test. Such a recorder reads no
-// node and starts no text source, whatever E2E_MEASURE_DIR says: the reader
-// of the caller's node keeps most of a core busy with Cilium, too much for
-// the whole time of a test of the gate. Its one source, the watch, starts
-// again by itself when it ends; handover returns an error for a window that
-// holds that time.
+// tryRecorder starts a recorder of the API alone, for a test of the gate. It
+// returns the error instead of failing the test: some tests only log their
+// hand-over, and the recorder must not change their verdict (C91). Such a
+// recorder reads no node and starts no text source, whatever E2E_MEASURE_DIR
+// says: the reader of the caller's node keeps most of a core busy with
+// Cilium, too much for the whole time of a test of the gate. Its one source,
+// the watch, starts again by itself when it ends; handover returns an error
+// for a window that holds that time.
 func (h *harness) tryRecorder(t *testing.T) (*recorder, error) {
 	t.Helper()
 	return h.newRecorder(t, t.Name(), nil, nil)

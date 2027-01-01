@@ -186,10 +186,18 @@ func TestRolloutOfTheControllerLosesNoCall(t *testing.T) {
 // deletes the pod on the other server at once, as the DaemonSet does (K33);
 // the order is swapped each round. In every round acme must lose no call, on
 // port 80 and on port 81, and the API must show a ready endpoint of acme all
-// the time: the line's api_gap_ms is 0. TestMeasureHandover measures the same
-// rounds.
+// the time: the line's api_gap_ms is 0. A round whose line cannot be computed
+// fails the test.
+//
+// TestMeasureHandover measures the same rounds and reads the caller's node
+// too. This test does not, like TestRolloutLosesNoCall and
+// TestRolloutWaitsForADownNode (C91): on a loaded runner the reader can go
+// without a sample for so long that a round has no line, and the assertions
+// need the API watch and the call loops only. The line prints
+// node_empty_ms=-.
 func TestRolloutHandsOverBetweenASitesServers(t *testing.T) {
-	for i, r := range setup(t).forceHandovers(t, 4, waitPodReady, 0) {
+	h := setup(t)
+	for i, r := range h.forceHandovers(t, 4, waitPodReady, 0, h.tryRecorder) {
 		assert.Zero(t, r.failed80, "round %d: site acme loses no call on port 80 when its two servers are replaced "+
 			"one right after the other", i+1)
 		assert.Zero(t, r.failed81, "round %d: site acme loses no call on port 81 when its two servers are replaced "+

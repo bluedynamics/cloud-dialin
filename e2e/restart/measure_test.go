@@ -301,7 +301,11 @@ func TestMeasureHandover(t *testing.T) {
 	if waitFor != waitPodReady && waitFor != waitSliceReady {
 		t.Fatalf("E2E_MEASURE_HANDOVER_WAIT=%q, want %s or %s", waitFor, waitPodReady, waitSliceReady)
 	}
-	setup(t).forceHandovers(t, rounds, waitFor, delay)
+	h := setup(t)
+	h.forceHandovers(t, rounds, waitFor, delay, func(t *testing.T) (*recorder, error) {
+		t.Helper()
+		return h.startRecorder(t, h.runName(fmt.Sprintf("handover-%s-%dms", waitFor, delay.Milliseconds())), siteName), nil
+	})
 }
 
 // forceHandovers replaces acme's two servers by hand, one right after the
@@ -311,7 +315,9 @@ func TestMeasureHandover(t *testing.T) {
 // of each delete are the test's. It deletes worker-1's pod, waits for the new
 // pod's sign waitFor, waits delay more, and deletes worker-3's pod; the next
 // round takes the two in the other order. A round ends 15 s after both
-// servers are ready again.
+// servers are ready again. start starts the recorder of the rounds: one that
+// reads the caller's node too (startRecorder), or one of the API alone
+// (tryRecorder), whose lines have no node_empty_ms. Its error fails the test.
 //
 //	pod-ready    the API shows the new pod Ready (what the DaemonSet waits for)
 //	slice-ready  the API shows the new pod's endpoint of acme ready
@@ -325,8 +331,8 @@ func TestMeasureHandover(t *testing.T) {
 // results come after the last round. A round whose line cannot be computed
 // fails the test. The controller and the update strategy are set back when
 // the test ends.
-func (h *harness) forceHandovers(t *testing.T, rounds int, waitFor string,
-	delay time.Duration) (results []handoverResult) {
+func (h *harness) forceHandovers(t *testing.T, rounds int, waitFor string, delay time.Duration,
+	start func(*testing.T) (*recorder, error)) (results []handoverResult) {
 	t.Helper()
 	ctx := t.Context()
 	h.waitSiteSlices(t)
@@ -344,7 +350,10 @@ func (h *harness) forceHandovers(t *testing.T, rounds int, waitFor string,
 		"updateStrategy": map[string]any{"type": string(appsv1.OnDeleteDaemonSetStrategyType), "rollingUpdate": nil},
 	}})
 
-	rec := h.startRecorder(t, h.runName(fmt.Sprintf("handover-%s-%dms", waitFor, delay.Milliseconds())), siteName)
+	rec, err := start(t)
+	if err != nil {
+		t.Fatal(err)
+	}
 	slow := rec.startCalls("acme80", siteURL, "0.1")
 	fast := rec.startCalls("acme81", siteAltURL, "0.02")
 	// A round lasts from its first delete to its end, after the round's quiet
@@ -373,7 +382,6 @@ func (h *harness) forceHandovers(t *testing.T, rounds int, waitFor string,
 		case waitPodReady:
 			seen = h.waitPodReadyFast(t, fresh.Name, 90*time.Second)
 		case waitSliceReady:
-			var err error
 			seen, _, err = h.waitSiteSlice(ctx, siteName, first, 20*time.Millisecond, 90*time.Second, "ready",
 				func(s *discoveryv1.EndpointSlice) bool {
 					return sliceReady(s) && s.Endpoints[0].Addresses[0] != old.Status.PodIP
