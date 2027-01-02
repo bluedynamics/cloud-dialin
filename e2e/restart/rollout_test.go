@@ -45,9 +45,11 @@ const rolloutProbeInterval = 4 * time.Second
 // and to other (C74). The controller renders the change into the DaemonSet's
 // template (K30), and the DaemonSet replaces one pod at a time. Acme, with a
 // peer on worker-1 and one on worker-3, must lose no call. The DaemonSet
-// waits for a new pod's readiness, not for acme's endpoint on it, so a lost
-// call is possible; the test exists to find out. Other, whose one peer dials
-// worker-4, has no second server: its failures are logged, not bounded.
+// waits for a new pod's readiness, and a pod is Ready only when its sites'
+// endpoints are written with their first probe results (C96), so a lost call
+// is a finding, whatever the logged hand-over says (C99). Other, whose one
+// peer dials worker-4, has no second server: its failures are logged, not
+// bounded.
 func TestRolloutLosesNoCall(t *testing.T) {
 	h := setup(t)
 	ctx := t.Context()
@@ -190,11 +192,10 @@ func TestRolloutOfTheControllerLosesNoCall(t *testing.T) {
 // fails the test.
 //
 // TestMeasureHandover measures the same rounds and reads the caller's node
-// too. This test does not, like TestRolloutLosesNoCall and
-// TestRolloutWaitsForADownNode (C91): on a loaded runner the reader can go
-// without a sample for so long that a round has no line, and the assertions
-// need the API watch and the call loops only. The line prints
-// node_empty_ms=-.
+// too. Like TestRolloutLosesNoCall and TestRolloutWaitsForADownNode (C91),
+// this test does not read it: on a loaded runner the reader can go without a
+// sample for so long that a round has no line, and the assertions need the
+// API watch and the call loops only. The line prints node_empty_ms=-.
 func TestRolloutHandsOverBetweenASitesServers(t *testing.T) {
 	h := setup(t)
 	for i, r := range h.forceHandovers(t, 4, waitPodReady, 0, h.tryRecorder) {

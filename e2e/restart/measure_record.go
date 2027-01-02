@@ -934,9 +934,8 @@ func (r *recorder) handover(service string, from, to time.Time) handoverStats {
 
 // String prints the numbers as the keys of a measure: line. The nodes of
 // the order are abbreviated, "w4" for worker-4. gap_at is the local time of
-// day at which the API's longest gap began, so that a failed call can be
-// held against it (C95), and "-" without a gap. node_empty_ms is "-" when
-// the recorder does not read the caller's node.
+// day at which the API's longest gap began, and "-" without a gap.
+// node_empty_ms is "-" when the recorder does not read the caller's node.
 func (s handoverStats) String() string {
 	order := make([]string, 0, len(s.order))
 	for _, node := range s.order {

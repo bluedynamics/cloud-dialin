@@ -33,7 +33,7 @@ flowchart LR
 
 File references name symbols, not lines: the plan was written against `test/p4c-e2e` at `3d7587d`. The numbers below are those of an investigation on 2026-12-28, on one machine and both CNIs. Its raw events and its analysis scripts stay on the machine that ran it; Task 5 writes the numbers and the tables into the results file.
 
-**Place in the sequence:** plan 4c ended with pull request 12 as a draft and three open findings. The investigation established the causes of findings 1 and 2 (K33 to K41). This plan solves finding 2, measures finding 3, and brings the measurements into the repository. The remedy for finding 1 follows as an amendment to this plan, when the maintainer has decided how a rollout waits. Until then the two rollout tests can fail by the established cause (C95). The gate is Task 5. The tasks push nothing. After the gate the branch is pushed and pull request 12 gets the new text; it stays a draft.
+**Place in the sequence:** plan 4c ended with pull request 12 as a draft and three open findings. The investigation established the causes of findings 1 and 2 (K33 to K41). This plan solves finding 2, measures finding 3, and brings the measurements into the repository. The remedy for finding 1 follows as an amendment to this plan, when the maintainer has decided how a rollout waits: it is the [plan of the two remedies](2027-01-01-p4c-remedies.md). Until then the two rollout tests can fail by the established cause (C95). The gate is Task 5. The tasks push nothing. After the gate the branch is pushed and pull request 12 gets the new text; it stays a draft.
 
 ## Decided by the maintainer on 2026-12-28
 

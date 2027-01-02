@@ -40,8 +40,18 @@ The status server on port 8080 answers three paths.
 | `/readyz` | 200 once the pod is ready. 503 before that, and from the start of the shutdown on. |
 | `/status` | A JSON document with `ready`, `takeover`, and the state of every configured peer. |
 
-The pod is ready when the restart takeover allows it and a sync of the pod's endpoint slices has succeeded.
-It stays ready until the shutdown starts.
+The pod is ready when these conditions hold:
+
+- The restart takeover allows it.
+  Every recorded peer is back, or the deadline of 30 seconds has passed.
+- Every site of which the pod holds a peer has its first probe results, or the wait for them has passed.
+  The wait is 2 seconds plus `spec.probe.timeout`, which makes 4 seconds by default.
+- A sync of the pod's endpoint slices that started after that has succeeded.
+
+A probe has a result when the service accepts the connection, refuses it, or does not answer in time.
+A probe of a peer without a WireGuard session has no result.
+A pod that holds no peer waits for no result.
+The pod stays ready until the shutdown starts.
 The kubelet asks `/readyz` every 2 seconds.
 A rollout moves on to the next gateway server when the pod reports ready.
 
@@ -98,6 +108,7 @@ It does not cover bursts.
 ## Endpoint slices
 
 Each pod writes the EndpointSlices of the site Services that it serves.
+It also writes one slice of the gateway's WireGuard Service, which {ref}`gateway-pod-wireguard-slice` describes.
 A site Service has no selector.
 These slices are its only endpoints.
 Each slice has one endpoint, the pod, and one port for each site port.
@@ -134,8 +145,54 @@ kubectl get endpointslices -l dialin.bluedynamics.eu/gateway=main,dialin.bluedyn
 ```{warning}
 Never copy a gateway's EndpointSlice by hand.
 On Cilium, deleting one of two slices that name the same pod IP drops that pod from the Service until the remaining slice changes.
-The pod never creates such a pair, because a start deletes its node's slices before it writes its own.
+The pod never creates such a pair, because a start deletes its node's site slices before it writes its own.
 Cilium tracks the behavior as [a bug](https://github.com/cilium/cilium/issues/49077).
+```
+
+(gateway-pod-wireguard-slice)=
+### Slice of the WireGuard Service
+
+The Service `<gateway>-wireguard` has no selector.
+Each gateway pod writes one slice of it.
+
+| Property | Value |
+|---|---|
+| Name | `<gateway>-wireguard.<node>` |
+| Endpoint | The pod's IP address, its node, and the node's zone. |
+| Conditions | `ready: true`, `serving: true`, `terminating: false`. |
+| Port | `wireguard`, 51820, UDP |
+| Owner | The `DialinGateway`. |
+
+The slice carries these labels:
+
+| Label | Value |
+|---|---|
+| `kubernetes.io/service-name` | `<gateway>-wireguard` |
+| `endpointslice.kubernetes.io/managed-by` | `dialin.bluedynamics.eu` |
+| `dialin.bluedynamics.eu/gateway` | The gateway's name. |
+| `dialin.bluedynamics.eu/node` | The node's name. |
+
+It has no site label and no pod label.
+The conditions do not follow the pod's readiness.
+{ref}`finding-a-gateway-pod-wireguard` explains why.
+
+The pod writes the slice at the first sync after its start.
+It updates a slice of this name that an earlier pod left.
+A container that restarts in place leaves the slice unchanged.
+At the same sync, the pod removes its node's endpoint from every slice of this Service that another writer manages.
+It deletes such a slice when no endpoint remains.
+
+The slice goes in these cases:
+
+- The pod deletes it in the last step of its {ref}`shutdown <gateway-pod-shutdown>`.
+- The controller deletes it when the node has left the gateway and has no live member.
+- Kubernetes deletes it with the gateway.
+
+The slice stays when the pod's member Lease expires or the node fails.
+
+```{versionchanged} 0.1.1
+The pods write these slices.
+Before, the Service had a selector, and the control plane wrote its slices.
 ```
 
 (gateway-pod-leases)=
@@ -148,7 +205,7 @@ The holder of the Lease is the identity of the pod's start.
 The pod cuts a name above 253 characters and ends it with a hash.
 
 The controller and every live pod judge a member dead when its Lease stops changing for the Lease's duration.
-They then delete the slices that carry the dead member's identity.
+They then delete the site slices, which carry the dead member's identity.
 The controller shows the result in `status.endpoints[].ready` and in the metric `dialin_gateway_member_up`.
 
 The pod's Role allows updates only to the Leases of the gateway's nodes.
@@ -163,12 +220,14 @@ The Lease expires, and the node has left.
 The pod's grace period is 30 seconds.
 On SIGTERM the pod drains in these steps:
 
-1. `/readyz` answers 503, the pod stops following changes, and it deletes its endpoint slices with one call.
+1. `/readyz` answers 503, the pod stops following changes, and it deletes the endpoint slices of its sites with one call.
 2. The pod waits until `--drain-delay` has passed since the drain began, which is 5 seconds by default.
    The site ports, the proxy, the probes, and the tunnels keep working.
 3. The proxy refuses new connections and waits up to `--drain-timeout` for the running ones, which is 20 seconds by default.
    Then it closes the rest.
 4. The pod releases the held peers and saves the address state one last time.
+   It then deletes its slice of the WireGuard Service, unless the slice names another pod.
+   The save and the delete take at most 3 seconds together.
 5. The pod stops its loops and closes the device.
    It renews its member Lease until then.
 

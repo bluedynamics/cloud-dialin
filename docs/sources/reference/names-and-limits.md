@@ -45,6 +45,9 @@ Each of them carries the labels `dialin.bluedynamics.eu/gateway: <gateway>` and 
 | Lease | `<gateway>-member-<node>` | The gateway pod on the node. |
 | ConfigMap | `<gateway>-addr-<address>` or `<gateway>-node-<node>` | The gateway pod. See {ref}`gateway-pod-address-state`. |
 
+Each gateway pod also writes the EndpointSlice `<gateway>-wireguard.<node>` for its node.
+Its labels are in {ref}`gateway-pod-wireguard-slice`.
+
 The controller creates this object for a site:
 
 | Kind | Name | Created by |

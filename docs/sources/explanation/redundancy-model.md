@@ -225,12 +225,16 @@ After that time, the remote's session has expired.
 The remote then starts a new handshake by itself.
 The pod answers it.
 
-The pod reports ready when every recorded peer is back, or after 30 seconds.
-It also waits for one successful sync of its endpoint slices.
+The takeover allows the pod to report ready when every recorded peer is back, or after 30 seconds.
+The pod then waits for the first probe results of its sites, for at most 4 seconds with the default settings.
+It reports ready when a sync has written these results into its endpoint slices.
+A failed probe is a result too.
+A site whose service is down does not hold the pod back.
 A rollout moves on to the next server only then.
 Readiness does not end the takeover.
 The pod keeps waiting for each recorded peer until that peer's 3 minutes have passed.
 The UDP Service sends datagrams to the pod before the pod is ready.
+{ref}`finding-a-gateway-pod-wireguard` explains how the pod arranges that.
 
 The pod saves its address state every 5 seconds when the state has changed.
 It saves the state once more when it shuts down.
@@ -321,8 +325,16 @@ The pod saves its address state once more and exits.
 {ref}`gateway-pod-shutdown` lists the steps.
 The new pod takes the tunnels back with the restart takeover.
 The rollout waits until the new pod reports ready.
+At that time, the endpoint slices of the new pod carry the first probe results of its sites.
+The next server to restart can be the other server of a site.
+When the site passes its probes, its Service already has a ready endpoint on the new pod.
 A site with peers on other servers keeps serving during the rollout.
 A site whose peers all sit on the restarting server has no gateway pod until the takeover.
+
+A node that returns from an outage during a rollout is an exception.
+Kubernetes can then replace the pod on a second server while the returned node has no ready pod.
+It can also replace that pod when the returned node's new pod is ready and its remotes are not back yet.
+A site with one peer on each of these two servers can lose calls.
 
 **Server outage.**
 A node that fails gives its pod no drain.

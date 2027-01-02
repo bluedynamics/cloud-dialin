@@ -661,19 +661,36 @@ dialin.bluedynamics.eu`. Every slice has exactly one writer. Per-site pod
 labels, as today, would mean hundreds of labels per pod and several writers
 per object.
 
-Each slice also carries the labels `dialin.bluedynamics.eu/node`, the node
-of the pod that wrote it, and `dialin.bluedynamics.eu/pod`, the identity of
-that pod's start: the pod's name, `-` and a random suffix the process picks
-at start. A container that restarts in place keeps the pod's name but gets a
-new identity, so the slices of every start can be selected apart. A value
-longer than a label value may be is cut and ends in a hash. A slice is named
-`<serviceName>.<identity>`: a Service name has no dot and an identity is
-unique per start, so two starts of a pod never share a slice name. A name
-has at most 127 characters; the cut with a hash at 253 characters stays as
-a guard. Slices that earlier versions named `<serviceName>.<node>` are
-found by their labels like all others and need no migration. The pod reports
-ready only after its takeover and one complete slice sync, so a rollout
-moves to the next server only when this one is back in its sites' Services.
+Each site slice also carries the labels `dialin.bluedynamics.eu/node`, the
+node of the pod that wrote it, and `dialin.bluedynamics.eu/pod`, the identity
+of that pod's start: the pod's name, `-` and a random suffix the process
+picks at start. A container that restarts in place keeps the pod's name but
+gets a new identity, so the slices of every start can be selected apart. A
+value longer than a label value may be is cut and ends in a hash. A site
+slice is named `<serviceName>.<identity>`: a Service name has no dot and an
+identity is unique per start, so two starts of a pod never share the name of
+a site slice. Such a name has at most 127 characters; the cut with a hash at
+253 characters stays as a guard. Site slices that earlier versions named
+`<serviceName>.<node>` are found by their labels like all others and need no
+migration. Each pod also writes one slice of the gateway's UDP Service, which
+follows rules of its own (see [Services](#services)).
+
+The pod reports ready only when its takeover has allowed it and one complete
+slice sync has written its sites' slices with their first probe results, so a
+rollout moves to the next server only when this one is back in its sites'
+Services. A port has its result at a held peer when a probe has dialed it
+since the pod holds the peer: the connection opened, was refused or timed
+out. A probe that finds no session is no result, and the first probe of a
+newly held peer often finds none. A site has its results when each of its
+ports passes at some held peer or has a result at every held peer. The pod
+waits for them for two rounds of the probe loop and one probe timeout at
+most, 4 s with the defaults, counted from the moment the takeover allows
+readiness. A service that is down thus delays readiness by one probe at most,
+and a peer that never gets a session by 4 s. A pod that holds no peer waits
+for nothing. Before it waited for the results, a pod turned ready up to 1.9 s
+before its site's endpoint did (K34 of the follow-up plan), and a rollout
+that then took the site's other server left the site without a ready endpoint
+(finding 1 of the [plan 4c findings](../milestones/2026-12-m4c-findings.md)).
 
 **Member Leases and cleanup.** Each pod renews a Lease
 `<gateway>-member-<node>` every `memberLease.renewInterval`; the Lease's
@@ -690,13 +707,15 @@ renewal. Callers therefore stop being sent to a dead pod within
 for a pod with hundreds of sites: one call deletes 500 slices in about
 0.3 s.
 
-The new pod on the node is never hit, because its slices carry another
+The new pod on the node is never hit, because its site slices carry another
 identity in their labels and in their names. The API server's
 `DeleteCollection` lists its matches and then deletes each by name, without
 a UID precondition; since a slice's name carries the identity of its start
 (see "EndpointSlices"), a name that one start's delete listed is never a
 name the next start writes. Per-object deletes with preconditions, which
-would turn one call per dead member into one per slice, were rejected.
+would turn one call per dead member into one per slice, were rejected. The
+dead member's slice of the UDP Service names no identity and stays (see
+[Services](#services)).
 
 A pod judges another member dead when that member's Lease keeps the same
 `renewTime` and holder for the Lease's duration, timed on the observing
@@ -711,8 +730,8 @@ next read of the Leases. The controller logs such a delete at Info the first
 time and at the first success after a failure, and the repeats every 60 s and
 the failures after the first only at V(1).
 
-A starting pod deletes all slices of the gateway labelled with its node,
-with one call, before it writes its own, which removes those a crashed
+A starting pod deletes all site slices of the gateway labelled with its
+node, with one call, before it writes its own, which removes those a crashed
 predecessor left. When a renewal of its own Lease succeeds at least half the
 Lease duration after the previous one, and every 5 minutes besides, the pod
 reads its slices from the API again and writes back those that other pods
@@ -727,19 +746,20 @@ liveness from `status.endpoints[].ready`. When a count starts, at that read
 or after a lapse, a member the status carries as not ready counts as alive
 only once its Lease's `renewTime` or holder has changed, so a member that
 died before is not reported alive for one duration; a change of the Lease
-duration keeps the counts. It deletes a member Lease once it has expired
-and its node no longer exists or no longer matches the gateway's
-`nodeSelector`. Every 60 s it deletes the gateway's slices whose node label
-names no gateway node, and an address-state ConfigMap when no gateway node
-has its address (or its node, when keyed by node) and its recorded node is
-no longer a gateway node; it decides on the ConfigMaps it listed and reads
-none of them again. After a failed sweep the next one waits 5 s, doubling up
-to the sweep interval of 60 s, and a successful sweep resets that, so an
-API server that refuses the sweep is not called at every read of the
-Leases. The pods set owner references (without blocking
-deletion): on their Lease and address state to the `DialinGateway`, on
-their slices to the `DialinSite`, so deleting a gateway or a site removes
-them.
+duration keeps the counts. It deletes a member Lease once it has expired and
+its node no longer exists or no longer matches the gateway's `nodeSelector`.
+Every 60 s it deletes the gateway's slices whose node label names no gateway
+node, the site slices of a gateway node that failed (its `Ready` condition is
+`False` or `Unknown` and no live member runs there), and an address-state
+ConfigMap when no gateway node has its address (or its node, when keyed by
+node) and its recorded node is no longer a gateway node; it decides on the
+ConfigMaps it listed and reads none of them again. After a failed sweep the
+next one waits 5 s, doubling up to the sweep interval of 60 s, and a
+successful sweep resets that, so an API server that refuses the sweep is not
+called at every read of the Leases. The pods set owner references (without
+blocking deletion): on their Lease, their address state and their slice of
+the UDP Service to the `DialinGateway`, on their site slices to the
+`DialinSite`, so deleting a gateway or a site removes them.
 
 The controller writes a site's status as its peers' handshakes change: at
 the capacity target about 8 status patches a second, one per rekey. A site
@@ -783,9 +803,9 @@ most every 30 s: with many peers some handshake changes in nearly every
 check. When the pod shuts down, it saves the state once more after its site
 ports have closed, so the next pod on the address finds the newest
 endpoints. The checks start when the takeover ends, not at readiness, which
-also waits for the first slice sync: a pod that shuts down before its
-takeover ended saves nothing and leaves the stored state as it found it,
-so it never overwrites its predecessor's state early.
+also waits for the first probe results and a slice sync: a pod that shuts
+down before its takeover ended saves nothing and leaves the stored state as
+it found it, so it never overwrites its predecessor's state early.
 
 **The pod's own endpoint.** The pod reads its node's address, zone and
 `duplicateAddress` from its node's entry in the gateway's
@@ -823,12 +843,13 @@ remote still uses the session of the previous pod, up to 180 s after its
 last handshake; after a longer outage the remote starts a new handshake on
 its own, and the pod answers it. The takeover ends once every listed peer is
 held again or two keepalive intervals (30 s) have passed; the pod reports
-Ready after that and one complete slice sync, so a rollout does not move on
-to the next server before this one has its tunnels back and is in its sites'
-Services. Readiness does not end the takeover: the pod keeps waiting for
-each listed peer until 180 s after that peer's recorded last handshake, and
-keeps the peer in its address state until then. A listed peer whose window
-has already passed is skipped.
+Ready after that and one complete slice sync with its sites' first probe
+results, for which it waits 4 s at most (see "EndpointSlices"), so a rollout
+does not move on to the next server before this one has its tunnels back and
+is in its sites' Services. Readiness does not end the takeover: the pod
+keeps waiting for each listed peer until 180 s after that peer's recorded
+last handshake, and keeps the peer in its address state until then. A listed
+peer whose window has already passed is skipped.
 
 **Duplicate identities.** If two remote instances use the same key and reach
 two servers, both pods hold the peer and both serve it, which works because
@@ -844,17 +865,59 @@ the WireGuard device; readiness as described under restart takeover.
 
 - **UDP Service** per gateway (`<gateway>-wireguard`): type `NodePort` (or
   `LoadBalancer` where a UDP load balancer exists), port 51820/UDP,
-  `externalTrafficPolicy: Local`, `publishNotReadyAddresses: true`,
-  selector = the gateway's pods. With `Local`, a packet that reaches a
-  server only goes to the pod on that server, so a remote stays with the
-  pod it dialled. `publishNotReadyAddresses` lets the remote's datagrams
-  reach a pod while its restart takeover still holds it unready; without
-  it the takeover could never see them, and no other pod could take them
-  anyway. With `LoadBalancer` the load balancer picks the pod instead: a
-  remote no longer chooses its server, so its peers cannot be spread over
-  zones on purpose, and when a target dies its tunnels are expected to
-  recover only on the remote's own timers (up to 3 minutes). Fixed node
-  addresses are the recommended setup.
+  `externalTrafficPolicy: Local`, no selector. With `Local`, a packet that
+  reaches a server only goes to the pod on that server, so a remote stays
+  with the pod it dialled. With `LoadBalancer` the load balancer picks the
+  pod instead: a remote no longer chooses its server, so its peers cannot be
+  spread over zones on purpose, and when a target dies its tunnels are
+  expected to recover only on the remote's own timers (up to 3 minutes).
+  Fixed node addresses are the recommended setup.
+
+  **Who writes its endpoints.** Each gateway pod writes one EndpointSlice of
+  this Service, `<gateway>-wireguard.<node>`. The slice names the pod's
+  address with its node and zone and the port `wireguard` (51820/UDP), and it
+  says `ready`, `serving` and not `terminating` from its first write to its
+  deletion, whatever the pod's readiness is. The remote's datagrams have to
+  reach a pod while its restart takeover still holds it unready: the takeover
+  would never see them otherwise, and no other pod could take them. The pod
+  writes the slice and not the controller, because a pod has to take its
+  tunnels back while the controller is away.
+
+  **Why not a selector.** With a selector and `publishNotReadyAddresses:
+  true`, which the Service had up to v0.1.0, the control plane writes
+  `ready=true, serving=false` for a pod that is not ready. Since Kubernetes
+  v1.32 kube-proxy deletes the UDP flows of a Service to every endpoint that
+  does not serve, at each sync in which some Service with a UDP port changed
+  its endpoints. A tunnel that loses its flow works in one direction only:
+  what the pod sends leaves the node from port 51820 instead of the NodePort,
+  and the remote's NAT drops it until the remote sends by itself, 10 or 15 s
+  later. The only pod of a gateway has the opposite trouble: while it is not
+  ready the Service has no serving endpoint, kube-proxy then leaves the flows
+  to the former pod's address, and the new pod hears no remote until it turns
+  ready at the takeover's deadline. An endpoint that always serves closes
+  both. `publishNotReadyAddresses` has no effect on a Service without a
+  selector and went with it. The facts are K43 to K47 of the [remedies'
+  plan](../plans/2027-01-01-p4c-remedies.md#behaviour-this-plan-relies-on),
+  the runs are in the
+  [findings](../milestones/2026-12-m4c-findings.md#the-returned-pods-timeouts-on-kindnet).
+
+  **From the first write to the deletion.** A pod writes this slice in its
+  first slice sync, which starts with the device and waits for neither the
+  takeover nor a probe. It takes the slice it finds under its node's name as
+  it is: it writes nothing when the slice already says what the pod would
+  write, as after a container restart in place, and it updates the slice in
+  one call when it names another address. It never deletes the slice to
+  create it again, because kube-proxy could delete the flows in between
+  (K52). The slice carries the labels of the Service, the gateway and the
+  node, and neither a site nor a pod identity, so the deletes of a pod's
+  start, of the drain's first step and of a dead member leave it. It is
+  deleted by the last act of the pod's drain, while it still names that pod's
+  address; by the controller's sweep when its node has left the gateway; and
+  with the gateway, which owns it. It stays when the member Lease has expired
+  or the node has failed: a pod whose node was away for a while still carries
+  tunnels when it is back. A slice that is left names an address on its own
+  node, and `externalTrafficPolicy: Local` keeps the remotes of other nodes
+  away from it.
 - **Site Service** per site: ClusterIP without selector, ports from
   `spec.ports`, owner reference to the site; endpoints come from the gateway
   pods' EndpointSlices.
@@ -862,24 +925,69 @@ the WireGuard device; readiness as described under restart takeover.
 ### Rollouts and outages
 
 - **Rollout:** the DaemonSet updates one server at a time
-  (`maxUnavailable: 1`). On SIGTERM a pod first deletes its EndpointSlices,
-  waits 5 s for the data plane to drop it, lets running connections finish
-  within the grace period, then exits. Callers of sites with peers on other
-  servers see no failed calls. The new pod takes its tunnels back (restart
-  takeover), writes its slices and only then reports Ready, so the next
-  server waits.
+  (`maxUnavailable: 1`). On SIGTERM a pod first deletes its sites'
+  EndpointSlices, waits 5 s for the data plane to drop it, lets running
+  connections finish within the grace period, then exits. Callers of sites
+  with peers on other servers see no failed calls. The new pod takes its
+  tunnels back (restart takeover), writes its slices with the first probe
+  results and only then reports Ready, so the next server waits. That holds
+  for a rollout of healthy nodes. It does not hold when a node returns during
+  the rollout: the DaemonSet then takes a second server while the returned
+  node has no ready pod, or takes it when the returned node's new pod is
+  Ready and its remotes are not back yet. This is measured and not remedied,
+  see the
+  [carry-over](../plans/p4c-carryover-for-later.md#findings-of-plan-4c).
 
   The drain in detail: on SIGTERM the pod answers not ready and deletes its
-  EndpointSlices with one call, within at most 3 s; 500 slices take about
-  0.3 s. Its site ports, the proxy, the probes and the tunnels keep working
-  until 5 s after the signal (`--drain-delay`), counted from the signal, so
-  the slice deletion runs inside the delay. Then the pod closes its site
-  ports, which refuses new connections at once, and gives the running ones
-  up to 20 s (`--drain-timeout`); it closes those still open after that. It
-  counts its held peers as released with reason `shutdown`, saves its
-  address state one last time, stops renewing its member Lease and exits.
-  That takes at most 28 s, within the pod's `terminationGracePeriodSeconds`
-  of 30.
+  sites' EndpointSlices with one call, within at most 3 s; 500 slices take
+  about 0.3 s. Its site ports, the proxy, the probes and the tunnels keep
+  working until 5 s after the signal (`--drain-delay`), counted from the
+  signal, so the slice deletion runs inside the delay. Then the pod closes
+  its site ports, which refuses new connections at once, and gives the
+  running ones up to 20 s (`--drain-timeout`); it closes those still open
+  after that. It counts its held peers as released with reason `shutdown`,
+  saves its address state one last time and, as its last act, deletes its
+  slice of the UDP Service; the save and this delete share 3 s. The slice
+  goes last because the tunnels carry the running connections until then. The
+  pod reads the slice first, leaves it when it names another pod's address,
+  and deletes only the version it read, so a pod that ends late never removes
+  the slice of the pod that followed it on the node. Then it stops renewing
+  its member Lease and exits. That takes at most 28 s, within the pod's
+  `terminationGracePeriodSeconds` of 30.
+- **Upgrade from a version whose UDP Service has a selector** (v0.1.0):
+  the controller changes the Service in place, before it changes the
+  DaemonSet, so the Service keeps its addresses and ports. The control plane
+  leaves the slice it wrote when the selector goes (K48 of the [remedies'
+  plan](../plans/2027-01-01-p4c-remedies.md#behaviour-this-plan-relies-on)),
+  and the pods of the former version stay reachable through it. Each new pod,
+  before its first write, removes its node's endpoints from every slice of
+  the UDP Service that it does not manage, and deletes such a slice when no
+  endpoint is left. So no pod address is ever in two slices of the Service,
+  which a data plane answers by dropping the address or by taking the
+  conditions of either slice (K50), and the leftover is gone when the last
+  pod has been replaced.
+
+  The selector goes in two steps, because the control plane also keeps an
+  `Endpoints` object for a Service with a selector, leaves it when the
+  selector goes, and mirrors it into one more slice then, with every address
+  in it (K51). It mirrors no object with the label
+  `endpointslice.kubernetes.io/skip-mirror: "true"`, and it copies a
+  Service's labels to the object while the selector is there. The rendered
+  Service therefore always carries that label. When the controller finds the
+  Service with a selector and the object without the label, it writes the
+  Service's labels, leaves the selector and `publishNotReadyAddresses`, logs
+  what it waits for, ends the reconcile before the DaemonSet and comes back
+  after 1 s. When the object has the label or does not exist, it writes the
+  Service without the selector and goes on. The object stays, inert, until
+  the Service goes. On a cluster where nothing copies the label the
+  controller waits until somebody deletes the object by hand; only its log
+  says so.
+
+  The controller and the gateway image are of one version: a pod of this
+  version under a Service with a selector would be named twice. There is no
+  way back to a version with the selector without an interruption, because
+  its controller puts the selector back while the pods still write their own
+  slices.
 - **Server outage:** the member Lease expires, the pod's slices are deleted
   within about 12 s, the controller reports the server's member down and the
   affected peers `ServerDown`, and the site runs on its peers on other
@@ -995,7 +1103,7 @@ pod's series get theirs from the scrape target.
 | `dialin_proxy_active_connections{…}` | pod | |
 | `dialin_proxy_bytes_total{…,direction}` | pod | |
 | `dialin_gateway_member_up{namespace,gateway,node}` | controller | a gateway server is gone |
-| `dialin_gateway_takeover_seconds{gateway,node}` | pod | start until the pod is ready: every listed peer is held again, or 30 s have passed, and then the first slice sync |
+| `dialin_gateway_takeover_seconds{gateway,node}` | pod | start until the pod is ready: every listed peer is held again, or 30 s have passed, and then the first slice sync with the sites' first probe results |
 | `dialin_gateway_peers{gateway,node}` | pod | configured peers |
 | `dialin_gateway_blocked_initiations_total{gateway,node}` | pod | handshake initiations the initiation gate refused |
 
@@ -1104,7 +1212,9 @@ rules use only metrics the components export; a test checks that.
   a gateway in a namespace of its own keeps that reach to its own Leases.
   The pods read no Nodes: their zone and address come from the gateway's
   status (C30). The controller's ClusterRole reads Nodes and the CRDs;
-  manages DaemonSets, ServiceAccounts, Roles, RoleBindings, Services,
+  reads `Endpoints` objects (`get`), for the upgrade of a UDP Service with a
+  selector (see [Rollouts and outages](#rollouts-and-outages)); manages
+  DaemonSets, ServiceAccounts, Roles, RoleBindings, Services,
   NetworkPolicies and ConfigMaps; creates, reads and updates Secrets (the
   update adopts a restored generated key, see "Keys"); reads, lists
   and deletes EndpointSlices, Leases and the address-state ConfigMaps;
@@ -1134,7 +1244,8 @@ Three layers, each used for what only it can prove.
   address state, the `DuplicateAddress` and `ZoneLabelMissing` reasons, the
   site diagnosis reasons and peer states, port
   allocation rebuilt from EndpointSlices, the generated
-  NetworkPolicy, slice cleanup after an expired member Lease, the key guard.
+  NetworkPolicy, slice cleanup after an expired member Lease, the key guard,
+  the two steps in which a UDP Service loses its selector.
 - **Chart:** helm-unittest suites for the rendered objects, `helm lint` with
   the default and the e2e values, and a check that the chart's copies of
   controller-gen's CRDs, ClusterRole rules and webhooks are up to date.
@@ -1153,8 +1264,10 @@ Three layers, each used for what only it can prove.
   loses no call; pausing one node keeps sites with peers elsewhere working
   and stops calls to it within 15 s; a restarted gateway pod has its
   tunnels back within one keepalive interval, and without the takeover it
-  does not; a container that restarts in place never leaves two slices for
-  its pod; two slices that name one pod lose no call.
+  does not; a container that restarts in place never leaves two slices of a
+  site for its pod and leaves its node's slice of the UDP Service as it was,
+  the same object in the same version; two slices that name one pod lose no
+  call.
 - **E2E scenarios (Go tests on kind), plan 4c:** more tests in the same
   package, listed here by make target. There is no probe binary: the Go
   harness drives the network checks. The runs, their numbers and the
@@ -1173,21 +1286,45 @@ Three layers, each used for what only it can prove.
     of the slice's change; and calls in a row answer from the servers
     that are left within 5 s of that change. The node step reads the
     caller's node: Cilium's load-balancing map or kube-proxy's rules.
-    Result of plan 4c: all pass with kindnet. With Cilium the two
-    rollouts of the gateway pods lost calls to the site with two servers
-    (5 to 19 calls in three of four rollouts), and the crosswise test
-    lost one call in one of two runs. The causes are in the
-    [plan 4c findings](../milestones/2026-12-m4c-findings.md). A rollout
-    that takes a site's two servers one right after the other can leave
-    the API without a ready endpoint of the site, for up to 1.7 s in the
-    runs on record and with both CNIs. Nothing remedies that yet, so the
-    two rollout tests can fail with both CNIs. The lost call of the
-    crosswise test was likely a weakness of the test's settle step,
-    which the node step solves; for that one run the cause is not
-    established, because it had no recorder. In the gate of the
-    follow-up plan all tests passed with both CNIs; with Cilium neither
-    of the two rollouts took the site's two servers one right after the
-    other.
+    Result of plan 4c: all pass with kindnet. With Cilium the two rollouts of
+    the gateway pods lost calls to the site with two servers (5 to 19 calls
+    in three of four rollouts), and the crosswise test lost one call in one
+    of two runs. The causes are in the [plan 4c
+    findings](../milestones/2026-12-m4c-findings.md). A rollout that took a
+    site's two servers one right after the other could leave the API without
+    a ready endpoint of the site, for up to 1.8 s in the runs on record and
+    with both CNIs, because a new pod was ready before its endpoint for the
+    site was. A pod now reports Ready after its sites' first probe results
+    (see "EndpointSlices"), and the exception that let the two rollout tests
+    fail by this cause has ended (C99): a call they lose is a finding.
+    `TestRolloutWaitsForADownNode` can still meet the returning node (K42,
+    see [Rollouts and outages](#rollouts-and-outages)). The lost call of the
+    crosswise test was likely a weakness of the test's settle step, which the
+    node step solves; for that one run the cause is not established, because
+    it had no recorder.
+  - `TestRolloutHandsOverBetweenASitesServers`, also in `make test-zones`:
+    the order of a rollout is random, so this test forces the one that lost
+    calls. With the controller scaled to zero and the update strategy
+    `OnDelete` it deletes the pod on one of a site's two servers, waits until
+    the API shows the new pod Ready and deletes the pod on the other server
+    at once, in four rounds with the order swapped each round. No call fails,
+    and the API always shows a ready endpoint of the site. It failed before
+    the readiness above and passes with it.
+  - `TestRestartingPodKeepsItsTunnelsBeforeReady` in `make test-restart`,
+    part of `make test-e2e`: a restarted pod with four listed peers, of which
+    one remote is cut off, so the takeover stays open. When the other three
+    are back and the pod is not ready yet, the test changes the endpoint of a
+    Service with a UDP port that has nothing to do with the gateway. In the
+    next 20 s no call to the three sites fails, at least a quarter of each
+    site's calls goes through the restarted pod, and the pod's endpoints of
+    the three peers stay as they were. Two rounds.
+  - `TestRestartRecoveryOfTheOnlyPod` in `make test-restart`: a gateway with
+    one node, one site and one remote. After each of two restarts the
+    remote's datagram reaches the new pod within 16 s and the tunnel is back
+    within 18 s, the bounds of `TestRestartRecovery`. This test and the one
+    before it failed with kube-proxy while the UDP Service had a selector,
+    passed then with Cilium, where no kube-proxy runs, and pass with
+    kube-proxy since each pod writes its own slice of the Service.
   - `make test-stickiness`, on demand: three tests that measure instead
     of asserting a target. They assert the end state only: the site
     answers through the peer again within 240 s, and exactly one pod
@@ -1366,7 +1503,7 @@ why write access to slices is a sensitive permission (CVE-2021-25740).
   [follow-up plan to plan 4c](../plans/2026-12-28-p4c-findings.md#decided-by-the-maintainer-on-2026-12-28):
   - Pull request 12 stays a draft. The cause of the lost calls of a
     rollout is established first; then the maintainer decides how the
-    rollout waits. That decision is pending.
+    rollout waits. He decided it on 2027-01-01, see below.
   - The lost call after the settle step must be solved.
   - The returning node: at least tests are added; then its relevance is
     looked at; then the maintainer decides anew.
@@ -1375,6 +1512,19 @@ why write access to slices is a sensitive permission (CVE-2021-25740).
     they are not part of the published documentation.
   - The labels `e2e` and `e2e-cilium` exist in the repository and are on
     pull request 12.
+- On 2027-01-01, for
+  [the two remedies](../plans/2027-01-01-p4c-remedies.md#decided-by-the-maintainer-on-2027-01-01):
+  - A pod reports Ready only when the endpoints of its sites have been
+    written with a probe result. That is built in: no switch, and no
+    `minReadySeconds` beside it. One result is enough, pass or fail.
+  - The remedy is built before pull request 12 is merged, on its branch.
+  - The returning node, and with it a rollout that the operator drives, is
+    deferred.
+  - The timeouts of a returned pod are investigated. The cause is found, and
+    its remedy, the pod's own slice of the UDP Service, is built on the same
+    branch.
+  - The limit of 3 s of the tests' node step stands (C85 of the follow-up
+    plan).
 
 ## Calls made while designing (please check)
 
@@ -1399,7 +1549,8 @@ why write access to slices is a sensitive permission (CVE-2021-25740).
   (`zoneLabel`, default `topology.kubernetes.io/zone`); `ZoneRedundant`
   condition; the recommendation to assign each peer a server in a
   different zone instead of relying on round-robin.
-- Restart takeover gates readiness, so rollouts wait for the tunnels.
+- Restart takeover gates readiness, so rollouts wait for the tunnels. The
+  sites' first probe results gate it too (C96, below).
 - The takeover waits 100 ms after a remote's first datagram before it
   probes, so it answers a handshake the remote starts at the same moment
   instead of crossing it.
@@ -1408,7 +1559,9 @@ why write access to slices is a sensitive permission (CVE-2021-25740).
   data from; a rekey the gateway starts on sending is then allowed, which a
   takeover needs at 120 s.
 - The UDP Service publishes not-ready pods, so a pod in its restart takeover
-  receives the remote's datagrams.
+  receives the remote's datagrams. Amended: the Service has no selector, and
+  each pod writes its own endpoint of it, which serves whatever the pod's
+  readiness is (C100 to C105, C110 and C111, below).
 - Moving a peer to another server requires restarting its interface; a live
   endpoint change is documented as pulled back. "Newest handshake wins" and
   "re-acquire" are deferred to risk 6, to be decided with test data.
@@ -1465,10 +1618,12 @@ why write access to slices is a sensitive permission (CVE-2021-25740).
     from the node label named by `--zone-label`; the owner reference
     follows with plan 3. In plan 3 the zone comes from the gateway's status
     (C30), and the owner reference is set (C34). In plan 4a the name
-    carries the start's identity instead of the node (C45).
+    carries the start's identity instead of the node (C45). The slice of the
+    UDP Service is named by the node (C111).
   - C13: "recovered" in the restart takeover means a completed handshake
     after the pod's start, not a successful TCP probe, so a site whose
-    service is down does not delay readiness.
+    service is down does not hold the takeover open. It delays readiness by
+    one probe at most, and a site that has no result at all by 4 s (C96).
   - C14: a change of the peer set or of an endpoint is saved at the next
     5 s check of the address state, a change of handshake times only at
     most every 30 s, and once more at shutdown.
@@ -1500,10 +1655,11 @@ why write access to slices is a sensitive permission (CVE-2021-25740).
     a window of about 250 ms a new pod's slice of the same name can be
     lost; it comes back at the next full read, at most 5 minutes later.
     Plan 4a closes that rest with the identity in the slice name (C45).
-  - C21: a pod is ready only after the takeover and one complete slice
-    sync. The address-state saves start at the takeover's end, not at
-    readiness (R16), because their purpose is not to overwrite the
-    predecessor's state before the takeover has read it.
+  - C21: a pod is ready only after the takeover and one complete slice sync.
+    Amended by C96: that sync carries the sites' first probe results, for
+    which the pod waits 4 s at most. The address-state saves start at the
+    takeover's end, not at readiness (R16), because their purpose is not to
+    overwrite the predecessor's state before the takeover has read it.
   - C22: `DialinSite.spec.maxConnections`, default 200, beside the
     pod-wide 2,000; a connection over either limit is closed at once and
     counted as `limit` (decided on 2026-12-11).
@@ -1614,7 +1770,8 @@ why write access to slices is a sensitive permission (CVE-2021-25740).
     one pod drops that pod's backend until its remaining slice changes, so
     the test records the share of calls there instead of asserting it;
     the code never leaves such a pair, because a start deletes its node's
-    slices before it writes.
+    site slices before it writes, and takes its node's endpoint of the UDP
+    Service over from any other slice (C104).
   - C47: the key guard (see [Keys](#keys)): `status.publicKey` is the
     memory that a generated key existed; a missing, foreign or changed
     `<gateway>-key` sets `KeyReady=False` with `GeneratedKeyMissing`,
@@ -1671,6 +1828,28 @@ why write access to slices is a sensitive permission (CVE-2021-25740).
     pushes the chart to `oci://ghcr.io/bluedynamics/charts` with `version`
     and `appVersion` from the tag, set by `helm package`, so `Chart.yaml`
     keeps its placeholders. Pushing the tag is the maintainer's.
+- The calls of the two remedies, C96 to C111 of
+  [their plan](../plans/2027-01-01-p4c-remedies.md#calls-made-while-planning-please-check):
+  - C96: readiness waits for the first probe results of every site of which
+    the pod holds a peer, 4 s at most; this amends C21 and bounds C13.
+  - C97: no switch and no `minReadySeconds` (the maintainer).
+  - C98: `TestRolloutHandsOverBetweenASitesServers` forces the order of a
+    rollout that lost calls.
+  - C99: C95 of the follow-up plan ends: a call that a rollout test loses is
+    a finding, whatever its logged hand-over says.
+  - C100 to C103 and C111: each pod writes its own slice of the UDP Service,
+    named by the node; the slice always serves, a start takes it over in
+    place, and the drain deletes it last (see [Services](#services)).
+  - C104, C105 and C110: the UDP Service has neither a selector nor
+    `publishNotReadyAddresses`; a Service of an earlier version loses its
+    selector in two steps, for which the controller reads the Service's
+    `Endpoints` object (see [Rollouts and outages](#rollouts-and-outages)).
+  - C106 and C107: the two tests of the own slice, for a pod that is not
+    ready and for the only pod of a gateway.
+  - C108: the upgrade from the released version is run once by hand and is no
+    test of the repository, because a test would pin the repository to a
+    release's images.
+  - C109: "the next server waits" holds for a rollout of healthy nodes.
 
 ## Left to the builder
 
@@ -1709,6 +1888,15 @@ fields.
    datagram reached the new pod 8.5 s to 8.8 s after the takeover's start,
    and in all 21 restarts 8.1 s to 9.4 s (bound 16 s). See the
    [milestone 1 results](../milestones/2026-12-m1-restart-recovery.md).
+
+   *Found later (2027-01-01):* with kube-proxy two cases stayed open. Since
+   v1.32 kube-proxy deletes the UDP flows of an endpoint that does not serve,
+   and it leaves a Service alone that has no serving endpoint. With the
+   selector, a pod that was not ready yet could therefore lose the flows of
+   tunnels it had already taken back, and when the former pod was the
+   gateway's only one, the remote's flow to its address stayed until the new
+   pod was ready. Each pod's own slice of the UDP Service remedies both (see
+   [Services](#services)).
 2. **Listen-first under Cilium.** The spike modelled kube-proxy with iptables;
    Cilium does NAT in eBPF.
 

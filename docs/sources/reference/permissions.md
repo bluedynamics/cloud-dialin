@@ -23,6 +23,7 @@ The controller holds these rules.
 | core | `secrets` | `get`, `create`, `update` |
 | core | `configmaps` | `get`, `list`, `watch`, `create`, `update`, `delete` |
 | core | `services` | `get`, `list`, `watch`, `create`, `update`, `delete` |
+| core | `endpoints` | `get` |
 | core | `serviceaccounts` | `get`, `list`, `watch`, `create`, `update` |
 | `apps` | `daemonsets` | `get`, `list`, `watch`, `create`, `update` |
 | `rbac.authorization.k8s.io` | `roles`, `rolebindings` | `get`, `list`, `watch`, `create`, `update` |
@@ -36,6 +37,16 @@ The controller holds these rules.
 
 The controller must hold every permission of the gateway's Role.
 RBAC lets only a client that holds the permissions of a Role write that Role.
+
+The controller reads `endpoints` for one purpose.
+The WireGuard Service of a gateway from version 0.1.0 has a selector, and the control plane keeps an `Endpoints` object for it.
+The controller reads the labels of that object before it removes the selector.
+It never reads the object of a Service without a selector, and it never writes one.
+{ref}`install-upgrade-from-0-1-0` describes the upgrade.
+
+```{versionadded} 0.1.1
+The rule for `endpoints`.
+```
 
 (permissions-secrets)=
 ### Secrets
@@ -73,6 +84,9 @@ The controller writes the Role before it writes the status that lists a new node
 RBAC cannot limit `list` or `create` by name.
 The pods read and create every Lease of their namespace.
 In a namespace of its own, that reach covers only the gateway's own Leases.
+
+The pods write the slices of their sites and one slice of the gateway's WireGuard Service.
+{ref}`gateway-pod-slices` lists the names and the labels of both.
 
 Write access to EndpointSlices is a sensitive permission.
 The gateway pods hold it for the whole namespace.
