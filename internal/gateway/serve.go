@@ -71,7 +71,10 @@ func newDeadQueue() deadQueue {
 }
 
 // startServing starts the member loop, the cleanup goroutine and the slice
-// loop; all join wg and end with ctx, the slice loop also when stopped. It
+// loop; all join wg and end with ctx, the slice loop also when stopped. The
+// slice loop's first sync writes the pod's slice of the WireGuard Service,
+// which waits for neither the takeover nor the sites' probes: the tunnels that
+// come back need the pod's endpoint while the pod is not ready yet. It
 // returns the slice loop's writer, which the drain uses once the loop has
 // stopped, and the slice loop.
 func (g *Gateway) startServing(ctx context.Context, wg *sync.WaitGroup, tracker *hold.Tracker,
@@ -82,7 +85,8 @@ func (g *Gateway) startServing(ctx context.Context, wg *sync.WaitGroup, tracker 
 	})
 	slicesOpts := epslices.Options{
 		Client: g.opts.Client, Namespace: g.opts.Namespace, Gateway: g.opts.Gateway, Node: g.opts.Node,
-		Identity: g.opts.Identity, Zone: g.opts.Zone, PodIP: g.opts.PodIP, Logger: g.log,
+		Identity: g.opts.Identity, Zone: g.opts.Zone, PodIP: g.opts.PodIP,
+		GatewayPort: int32(g.opts.Device.ListenPort), Owner: g.opts.Owner, Logger: g.log,
 	}
 	writer := epslices.NewWriter(slicesOpts)
 	dead := newDeadQueue()

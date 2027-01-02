@@ -17,6 +17,7 @@ limitations under the License.
 package gateway_test
 
 import (
+	"context"
 	"errors"
 	"net"
 	"net/http"
@@ -27,7 +28,12 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	discoveryv1 "k8s.io/api/discovery/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/kubernetes/fake"
+	discoveryclient "k8s.io/client-go/kubernetes/typed/discovery/v1"
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/bluedynamics/cloud-dialin/internal/addrstate"
@@ -279,4 +285,139 @@ func TestDrainDoesNotWaitForAnApplysProbe(t *testing.T) {
 	default:
 		t.Fatal("Apply had not returned when Run did")
 	}
+}
+
+// sliceStore is a memStore that keeps the pod's slice of the WireGuard
+// Service as it was at the last Save, nil when there was none. Read it once
+// Run has returned.
+type sliceStore struct {
+	memStore
+	client *fake.Clientset
+	atSave *discoveryv1.EndpointSlice
+}
+
+func (s *sliceStore) Save(ctx context.Context, st addrstate.State) error {
+	s.atSave = nil
+	if slice, err := getSlice(s.client, gatewaySlice); err == nil {
+		s.atSave = slice
+	}
+	return s.memStore.Save(ctx, st)
+}
+
+// The pod's endpoint in the WireGuard Service stays as it is while the pod
+// drains, since the tunnels carry the running connections until the end, and
+// goes after the last save.
+func TestGatewaySliceStaysThroughTheDrain(t *testing.T) {
+	b, acme := newAcmeBed(t)
+	store := &sliceStore{client: b.client}
+	g := serveAcmeWith(t, b, acme, drainOptions(b, store))
+	addr := g.g.ProxyAddr("acme", "http")
+	open := dialProxy(t, addr)
+	roundTrip(t, open, "before the drain")
+	before, err := getSlice(b.client, gatewaySlice)
+	require.NoError(t, err)
+
+	cancelled := time.Now()
+	g.cancel()
+	require.Eventually(t, func() bool { return sliceGone(b.client, acmeSlice) }, 300*time.Millisecond, poll,
+		"the site's slice is still there")
+	// The site ports have closed, and the open connection holds the drain.
+	time.Sleep(time.Until(cancelled.Add(700 * time.Millisecond)))
+	late, err := net.DialTimeout("tcp", addr.String(), time.Second)
+	if err == nil {
+		_ = late.Close()
+	}
+	require.ErrorIs(t, err, syscall.ECONNREFUSED, "a new connection 700 ms after the cancel")
+	roundTrip(t, open, "after the site ports closed")
+	during, err := getSlice(b.client, gatewaySlice)
+	require.NoError(t, err)
+	assert.Equal(t, before, during)
+
+	closed := time.Now()
+	require.NoError(t, open.Close())
+	require.NoError(t, g.wait(time.Second), "Run after the last connection closed")
+	saves := store.savedStates()
+	require.True(t, saves[len(saves)-1].at.After(closed), "no save after the proxy's shutdown; the test proves nothing")
+	assert.Equal(t, before, store.atSave, "the slice at the last save")
+	assert.True(t, sliceGone(b.client, gatewaySlice), "the slice outlived Run")
+	assert.Equal(t, 1, sliceWrites(b.client, gatewaySlice))
+}
+
+// A pod that is stopped while its takeover still runs saves nothing, and
+// deletes its slice of the WireGuard Service all the same.
+func TestDrainBeforeTheTakeoverEndsDeletesTheGatewaySlice(t *testing.T) {
+	tb := newTestbed(t)
+	// The listed peer's remote never runs.
+	store := &memStore{state: tb.pendingState(time.Now().Add(-10 * time.Second))}
+	g := run(t, tb.options(store))
+	require.Eventually(t, func() bool { return !sliceGone(tb.client, gatewaySlice) }, time.Second, poll,
+		"no slice of the WireGuard Service")
+	require.False(t, g.status().Takeover.Done)
+
+	g.stop(t)
+	require.Empty(t, store.savedStates(), "the state loop ran; the test proves nothing")
+	assert.True(t, sliceGone(tb.client, gatewaySlice))
+}
+
+// hangingStore is a memStore whose Saves hang until their context ends, once
+// hang is set.
+type hangingStore struct {
+	memStore
+	hang atomic.Bool
+}
+
+func (s *hangingStore) Save(ctx context.Context, st addrstate.State) error {
+	if s.hang.Load() {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return s.memStore.Save(ctx, st)
+}
+
+// hangingDelete is a clientset whose Delete of a slice hangs until its
+// context ends.
+type hangingDelete struct{ kubernetes.Interface }
+
+func (c hangingDelete) DiscoveryV1() discoveryclient.DiscoveryV1Interface {
+	return hangingDiscovery{c.Interface.DiscoveryV1()}
+}
+
+type hangingDiscovery struct {
+	discoveryclient.DiscoveryV1Interface
+}
+
+func (d hangingDiscovery) EndpointSlices(ns string) discoveryclient.EndpointSliceInterface {
+	return hangingSlices{d.DiscoveryV1Interface.EndpointSlices(ns)}
+}
+
+type hangingSlices struct {
+	discoveryclient.EndpointSliceInterface
+}
+
+func (hangingSlices) Delete(ctx context.Context, _ string, _ metav1.DeleteOptions) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// The last save and the delete of the slice after it have 3 s together, so an
+// API server that answers neither does not stretch the drain beyond its
+// bound.
+func TestLastSaveAndSliceDeleteShareTheirBound(t *testing.T) {
+	b, _ := newAcmeBed(t)
+	store := &hangingStore{}
+	opts := b.options(store)
+	opts.Client = hangingDelete{b.client}
+	g := run(t, opts)
+	require.Eventually(t, func() bool {
+		return len(store.savedStates()) > 0 && !sliceGone(b.client, gatewaySlice)
+	}, 2*time.Second, poll, "no save or no slice of the WireGuard Service")
+
+	store.hang.Store(true)
+	cancelled := time.Now()
+	g.cancel()
+	require.NoError(t, g.wait(8*time.Second))
+	took := time.Since(cancelled)
+	assert.GreaterOrEqual(t, took, 3*time.Second, "the last save did not hang; the test proves nothing")
+	assert.Less(t, took, 4*time.Second)
+	assert.False(t, sliceGone(b.client, gatewaySlice), "the delete did not hang; the test proves nothing")
 }

@@ -85,7 +85,8 @@ var handshakeSaveInterval = defaultHandshakeSaveInterval
 // production values noted.
 type Options struct {
 	// Device configures the WireGuard device. Run sets WatchEndpoints and
-	// MayInitiate, and Logger when it is nil.
+	// MayInitiate, and Logger when it is nil. Its ListenPort is also the port
+	// of the pod's endpoint in the WireGuard Service.
 	Device wgdev.Config
 	// Sites are the sites the gateway starts with, with their ports and
 	// peers; Apply replaces them. New validates them against Device.Address.
@@ -109,9 +110,10 @@ type Options struct {
 	PodIP netip.Addr
 	// Zone is the node's zone for the slices; "" for none.
 	Zone string
-	// Owner, when set, is the owner reference of the member Lease: the
-	// DialinGateway, so that deleting it removes the Lease (C34). A site's
-	// slices are owned by the site, by sites.Site.UID.
+	// Owner, when set, is the owner reference of the member Lease and of the
+	// pod's slice of the WireGuard Service: the DialinGateway, so that deleting
+	// it removes both (C34). A site's slices are owned by the site, by
+	// sites.Site.UID.
 	Owner *metav1.OwnerReference
 
 	// Takeover enables the restart takeover of the peers in the address state.
@@ -158,8 +160,8 @@ type Options struct {
 	// when zero.
 	LoadAttemptTimeout time.Duration
 	// DrainDelay is how long after Run's context ended the site ports still
-	// take connections, while the pod's slices are deleted and the cluster's
-	// data plane drops the pod; 5 s when zero.
+	// take connections, while the slices of the pod's sites are deleted and the
+	// cluster's data plane drops the pod; 5 s when zero.
 	DrainDelay time.Duration
 	// DrainTimeout is how long running connections may go on once the site
 	// ports have closed; the proxy closes the rest then. 20 s when zero.
