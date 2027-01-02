@@ -1244,8 +1244,10 @@ The upgrade from the released v0.1.0 itself, from its chart and with calls runni
 ## The gate of the two remedies
 
 The gate of the [plan of the two remedies](../plans/2027-01-01-p4c-remedies.md) ran on 2027-01-02 on the commit "docs: the pages and the records after the whole-range check".
-The one commit after it changes files under `docs/design/` only.
-It ran on one machine, with one kind cluster at a time and `kindest/node:v1.36.1`.
+It has a second part of the same day, which the plan had not asked for: `make test-stickiness` on both CNIs and `make test-controller-memory` on kindnet.
+The second part ran on the commit "docs: the gate of the two remedies" on kindnet, and on "docs: the upgrade section sends a reader of 0.1.0 to its check first" on Cilium.
+The commits after the first one change files under `docs/` only, so both parts ran with the same product.
+The gate ran on one machine, with one kind cluster at a time and `kindest/node:v1.36.1`.
 Every e2e target, every measurement and the upgrade ran once, and none was repeated.
 
 | Gate | CNI | Result | Time of `go test` | Wall time |
@@ -1262,10 +1264,16 @@ Every e2e target, every measurement and the upgrade ran once, and none was repea
 | `make test-measure`, `TestMeasureRollout` and `TestMeasureReturningNode`, 4 rounds each | kindnet | pass, 2 of 2, every round with its line | 1215.050 s | 1233 s |
 | `make e2e-cluster` for the upgrade and the mirror | kindnet | pass | | 77 s |
 | The upgrade from 0.1.0, by hand | kindnet | no failed call, see [The upgrade from the released 0.1.0](#the-upgrade-from-the-released-010) | | |
-| The mirrored slice, by hand | kindnet | as read, see [The mirrored slice, without the product](#the-mirrored-slice-without-the-product) | | |
+| The mirrored slice, by hand | kindnet | three parts of K51 as read, see [The mirrored slice, without the product](#the-mirrored-slice-without-the-product) | | |
 | `make e2e-cluster` | Cilium | pass, datapath verified | | 286 s |
 | `make test-e2e` | Cilium | pass, 21 of 21 | 2280.623 s | 2324 s |
 | `make test-measure`, `TestMeasureRollout`, 4 rounds | Cilium | pass, every round with its line | 326.280 s | 343 s |
+| `make e2e-cluster` for the second part | kindnet | pass | | 104 s |
+| `make test-stickiness` | kindnet | pass, 3 of 3 | 460.175 s | 502 s |
+| `make test-controller-memory` | kindnet | pass | 430.396 s | 448 s |
+| `make e2e-cluster` for the second part | Cilium | ended at its limit for a slow download, see [The failures of this gate](#the-failures-of-this-gate) | | 335 s |
+| The rest of its steps, by hand | Cilium | pass, datapath verified | | 43 s |
+| `make test-stickiness` | Cilium | pass, 3 of 3 | 394.563 s | 439 s |
 | `make docs` and `make docs-lint`, on the tree with this section | | pass, no warning, no finding | | |
 
 The first `make test` took the results of 27 of its 28 packages from Go's cache.
@@ -1298,9 +1306,14 @@ The verdict and the duration of every test, from the `--- PASS` and `--- FAIL` l
 | `TestZoneOutageKeepsRedundantSites` | `make test-e2e` | pass, 66.03 s | pass, 65.58 s |
 | `TestMeasureRollout` | `make test-measure` | pass, 329.15 s | pass, 326.27 s |
 | `TestMeasureReturningNode` | `make test-measure` | pass, 885.88 s | not asked for |
+| `TestMoveByEndpointChange` | `make test-stickiness` | pass, 145.57 s | pass, 147.53 s |
+| `TestMoveByInterfaceRestart` | `make test-stickiness` | pass, 157.65 s | pass, 159.48 s |
+| `TestPacketLossLetsGoAndRecovers` | `make test-stickiness` | pass, 156.94 s | pass, 87.54 s |
+| `TestControllerMemoryAtTheCapacityTarget` | `make test-controller-memory` | pass, 430.38 s | not asked for |
 
-Every test passed on both CNIs.
+Every test that ran on a CNI passed there.
 Of `make test-measure` the gate asked for the rollouts on both CNIs and for the returning node on kindnet.
+Its second part added `make test-stickiness` on both CNIs and `make test-controller-memory` on kindnet.
 
 ### The rollouts with both remedies
 
@@ -1522,6 +1535,76 @@ The slice step ended 8.4 to 10.0 s after the fault on kindnet and 8.9 to 10.5 s 
 The node step ended 0.0 to 1.0 s after the last slice's change on kindnet and 0.1 to 0.5 s on Cilium, of its 3 s.
 The calls settled 0.2 to 1.2 s and 0.3 to 0.8 s after it, of their 5 s, and no settle call missed.
 
+### The stickiness and the controller's memory
+
+The second part of the gate ran `make test-stickiness` on both CNIs and `make test-controller-memory` on kindnet.
+The stickiness tests move a remote between gateway servers through the UDP Service, whose endpoints the pods now write themselves.
+Every test passed.
+The lines, verbatim:
+
+```text
+kindnet
+measure: move=endpoint-change from=worker-1 to=worker-2 remote_endpoints=worker-1>worker-2>worker-1 holders=worker-1 gateway_endpoint_changes=0 released=0 settled_after=2s failed_calls=0 sample_interval=2s
+measure: move=interface-restart from=worker-1 to=worker-2 remote_endpoints=worker-1>worker-2 holders=worker-1>worker-1+worker-2>worker-2 gateway_endpoint_changes=0 released=1 settled_after=46s failed_calls=3 sample_interval=2s
+measure: window test=TestPacketLossLetsGoAndRecovers phase=packet-loss site=acme gone=worker-1 ms=-65..-23
+measure: loss=46s settle_after=7s recovery_after_heal=1m14s holders=worker-1 failed_calls=4
+measure: sites=500 peers=1500 ports=1500 create_peak=60.1MiB steady_peak=66.4MiB restart_peak=39.6MiB limit=192MiB
+
+Cilium
+measure: move=endpoint-change from=worker-1 to=worker-2 remote_endpoints=worker-1>worker-2>worker-1 holders=worker-1 gateway_endpoint_changes=0 released=0 settled_after=2s failed_calls=0 sample_interval=2s
+measure: move=interface-restart from=worker-1 to=worker-2 remote_endpoints=worker-1>worker-2 holders=worker-1>worker-1+worker-2>worker-2 gateway_endpoint_changes=0 released=1 settled_after=46s failed_calls=3 sample_interval=2s
+measure: window test=TestPacketLossLetsGoAndRecovers phase=packet-loss site=acme gone=worker-1 ms=384..486
+measure: loss=47s settle_after=9s recovery_after_heal=3s holders=worker-1 failed_calls=4
+```
+
+**The stickiness,** beside the [gate of December 2026](#the-stickiness-measurements-in-the-gate) and the seven runs of each move and six of the packet loss in the [plan 4c results](2026-12-m4c-e2e.md#all-runs-on-record):
+
+| | kindnet, this gate | kindnet, December | Cilium, this gate | Cilium, December | The plan 4c results, both CNIs |
+|---|---|---|---|---|---|
+| Live move: back at its server | 2 s | 2 s | 2 s | 2 s | 0 to 2 s |
+| Live move: failed calls | 0 of 1153 | 0 of 1180 | 0 of 1146 | 0 of 1178 | 0 on both CNIs in its gate |
+| Interface restart: changes of the remote's endpoint, and pods that let go | 1 and 1 | 1 and 1 | 1 and 1 | 1 and 1 | 1 and 1 |
+| Interface restart: settled on the new server after | 46 s | 48 s | 46 s | 46 s | 46 to 48 s |
+| Interface restart: failed calls | 3, within 4 s | 3, within 4 s | 3, within 5 s | 9, within 6 s | 4 on kindnet, 6 on Cilium |
+| Packet loss: the caller's node dropped the pod, after the slice's change | 0.0 s | 0.0 s | 0.5 s | 0.2 s | not measured |
+| Packet loss: the calls settled after | 7.0 s | 8.8 s | 8.7 s | 8.3 s | 7 to 10 s |
+| Packet loss: the pod let go after | 46.2 s | 47.0 s | 46.9 s | 46.5 s | 44.7 to 47.3 s |
+| Packet loss: acme answers through remote A after the heal | 74.1 s | 2.1 s | 3.1 s | 4.1 s | 3.2 to 77.1 s |
+| Packet loss: failed calls | 4, within 7 s | 4, within 6 s | 4, within 7 s | 4, within 7 s | 3 to 7 |
+
+On kindnet every value is inside the range on record there.
+On Cilium two are below the two earlier runs there: the interface restart cost 3 calls, where those had 6 and 9, and the recovery after the heal took 3.1 s, where those had 5.1 and 4.1 s.
+The 74.1 s on kindnet are the fourth recovery above 73 s on record.
+In each of these four runs 3 packets of 180 bytes in all were dropped on the way to the node during the loss, and in the six runs with a recovery of up to 10.1 s it was 6 to 12 packets.
+The logs show no more than that, as before, and the cause was not looked for.
+
+**The controller's memory,** beside the [six runs of plan 4c](2026-12-m4c-e2e.md#the-controllers-memory), which ran on kindnet too; the gate of December 2026 did not run it:
+
+| | This gate | The six runs |
+|---|---|---|
+| The 500 sites created in | 101.8 s | 20.4 to 71.8 s |
+| Working set before the sites | 14,118,912 bytes | 11,554,816 to 15,712,256 bytes |
+| Peak, create | 63,000,576 bytes | 46,723,072 to 68,337,664 bytes |
+| Peak, steady | 69,599,232 bytes | 55,517,184 to 68,337,664 bytes |
+| Peak, restart | 41,480,192 bytes | 35,647,488 to 39,120,896 bytes |
+| Largest peak | 66.4 MiB | 52.95 to 65.17 MiB |
+| The new controller leads after the restart | 31.3 s | 26.8 to 30.2 s, in the last three |
+
+The largest peak is 29.6 MiB below the test's bound of 96 MiB, and no container restarted.
+Twice this peak is 132.8 MiB, so the rule that set the limit of 192Mi still gives 192Mi.
+
+Four numbers are above every run of this test on record: the time of the creation, the largest peak, the peak of the restart and the time until the new controller leads.
+What is known about them:
+
+- The controller had accepted the last site 2.0 s after the last create.
+  So the 101.8 s went into the test's creates, which it sends one after another, and not into the wait for the controller.
+- In the six runs too, the three with a creation of more than 60 s had peaks of 64.9 MB and more, and two of the three faster runs stayed below 57 MB.
+- The gateway of this test has no node, and its UDP Service never had a selector.
+  So the controller wrote the Service once without a wait and read no `Endpoints` object; that is read in the code.
+
+Whether the remedies add to the peak is not determined: it is one run, and nothing recorded what holds the memory.
+Why the creates took longer was not looked into.
+
 ### The upgrade from the released 0.1.0
 
 The upgrade ran once, by hand, in a fresh kindnet cluster, as the page [Install cloud-dialin](../../sources/how-to/install.md) describes it (C108).
@@ -1539,6 +1622,8 @@ That stands in for the page's `helm pull` and for the registry address in its `h
 Every other command ran as the page prints it, and each of them worked.
 
 Watches on the objects and a sample of all of them every 100 ms give the numbers, with the logs of the controllers and of the gateway pods.
+One read of the sample took 1883 ms, at 07:54:37.2, about 20 s before `helm upgrade`, so the samples have a gap there.
+No result depends on it: from the start of `helm upgrade` on, no two samples were more than 102 ms apart.
 Times are local:
 
 | Time | What |
@@ -1595,7 +1680,8 @@ The calls went to the other server meanwhile.
 
 The page tells its reader to check that every gateway pod is ready before `helm upgrade`, in the section after the one that prints the `helm upgrade`.
 A reader who works from top to bottom comes to it too late.
-See the [carry-over](../plans/p4c-carryover-for-later.md#open-points-of-the-two-remedies).
+That is the page as the run used it.
+After the gate the page got a reference to the check at the start of its section "Upgrade", before the first command.
 
 The run has limits.
 It is one upgrade, on kindnet, with every node healthy and every pod Ready.
@@ -1604,7 +1690,7 @@ No upgrade ran on Cilium, with a pod that is not Ready, or with a site whose onl
 ### The mirrored slice, without the product
 
 Fact K51 was read and not run.
-It ran in the same cluster, in a namespace of its own and without cloud-dialin: a Deployment with two pods and two Services with a selector and a UDP port.
+Three parts of it ran in the same cluster, in a namespace of its own and without cloud-dialin: a Deployment with two pods and two Services with a selector and a UDP port.
 Each Service had an `Endpoints` object and a slice with both pods' addresses before the change.
 Both were sampled every 100 ms and watched for 32 s and more after the change.
 
@@ -1613,14 +1699,29 @@ Both were sampled every 100 ms and watched for 32 s and more after the change.
 | without the label | the selector was removed | 9 ms later a second slice by `endpointslicemirroring-controller.k8s.io`, with both addresses and no zone, `ready=true` and no value for `serving`; both slices stayed, so every address was in two slices, in all 694 samples until the namespace was deleted |
 | with the label | the label was set on the Service, the control plane copied it to the `Endpoints` object 6 ms later, then the selector was removed | no mirrored slice in any sample; the control plane's own slice and the `Endpoints` object stayed as they were |
 
-So K51 and K48 hold as they were read.
+The run showed three parts of K51: the `Endpoints` object stays when the selector goes, the control plane mirrors it with every address in it, and the label prevents the mirror.
+It also showed that the control plane copies a new label of the Service to the object, and that its own slice stays (K48).
+The rest of K51 stays read:
+
+- The control plane writes the mirrored slice again when somebody changes or deletes it.
+- It deletes a slice that it has already mirrored when the object gets the label.
+- It writes an `Endpoints` object that is deleted while the Service has a selector again at once.
+- It deletes the object with the Service.
+
 The two steps of C110 are needed: without the label, a UDP Service that loses its selector gets a second slice with every address of its old `Endpoints` object.
 The namespace was deleted after the run.
 
 ### The failures of this gate
 
-There is nothing to sort: no test failed on either CNI, and no run was repeated.
+There is nothing to sort: no test failed on either CNI, and no test was repeated.
 C99's exception for the returning node was not used.
+
+One setup of a cluster failed, before any test.
+In the second part `make e2e-cluster` for Cilium ended after 335 s, because its wait of 300 s for the Cilium agents ran out while the nodes were still pulling the images.
+The events show the pulls: the agent's image, 258 MB, took 6.0 to 7.1 minutes on each of the five nodes.
+When all agents were ready, the target's remaining steps ran by hand in the same cluster, from the install script of Cilium with its check of the datapath to the load of the images.
+It is a slow download and says nothing about the product or the tests.
+
 Calls that failed in the passing runs, and why they are no finding:
 
 - **`TestRolloutLosesNoCall`, site other:** 12 of 679 calls on kindnet and 145 of 843 on Cilium.
@@ -2198,12 +2299,14 @@ The runs of this plan differ from them in these points, and the logs win.
 17. **The interface restart of `make test-stickiness` cost 9 calls on Cilium in the gate,** where the runs on record had 6 on Cilium and 3 or 4 on kindnet.
     It is one run, and the test asserts the end state only.
     It was not looked into.
+    In the gate of the two remedies it cost 3 calls on each CNI.
 18. **The failed calls of a container that restarts in place.**
     `TestContainerRestartInPlace` counted 11 of 168 and 7 of 224 failed calls on kindnet on 2027-01-02, where earlier runs on kindnet had 2 to 8: see [The tests before and after the remedy](#the-tests-before-and-after-the-remedy).
     In the gate of the two remedies, later that day, it counted 6 of 255 on kindnet and 6 of 182 on Cilium.
     No cause is established.
 19. **What the mirroring of an `Endpoints` object does to the UDP Service** (K51).
-    The gate of the two remedies settled one half: without the label the control plane writes a second slice with every address of the object, see [The mirrored slice, without the product](#the-mirrored-slice-without-the-product).
+    The gate of the two remedies settled one half: without the label the control plane writes a second slice with every address of the object.
+    Other parts of K51 stay read, see [The mirrored slice, without the product](#the-mirrored-slice-without-the-product).
     What a data plane does with such a slice beside the pods' own was not run.
     The label keeps the product from it (C110).
 20. **That a remote's flow survives a container restart in place** (K52).
@@ -2212,8 +2315,12 @@ The runs of this plan differ from them in these points, and the logs win.
     That the same code serves the three modes from v1.32.0 to v1.36.1 is read.
 22. **The targets outside `make test-e2e` with the two remedies.**
     The gate of the two remedies ran the whole of `make test-e2e` with them on both CNIs, see [The gate of the two remedies](#the-gate-of-the-two-remedies).
+    It ran `make test-stickiness` on both CNIs and `make test-controller-memory` on kindnet, see [The stickiness and the controller's memory](#the-stickiness-and-the-controllers-memory).
     Of `make test-measure` it ran the rollouts on both CNIs and the returning node on kindnet.
-    `make test-stickiness` and `make test-controller-memory` have not run with the remedies, and the returning node has not run with them on Cilium.
+    The returning node has not run with the remedies on Cilium.
+23. **Whether the remedies add to the controller's memory.**
+    The one run with them had the largest peak on record, 66.4 MiB, where six earlier runs had 52.95 to 65.17 MiB.
+    The creation of its sites was also the slowest on record, and the slow runs had high peaks before.
 
 ## The gates
 

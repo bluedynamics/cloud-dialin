@@ -62,13 +62,16 @@ Findings 1 to 4 hold the state after the plan of the two remedies and after the 
    A Ready gateway pod does not mean that its peers are back.
    The spec's "Rollouts and outages" says that the next server waits in a rollout of healthy nodes, and not when a node returns during it (C109).
    `TestMeasureReturningNode` measures both losses and asserts the end state only.
-   The remedies leave both losses as they are, because a pod waits for no result of a site whose peer it does not hold: four rounds on kindnet with both remedies showed the early take three times and the second loss once.
+   The remedies leave both losses as they are: four rounds on kindnet with both remedies showed the early take three times and the second loss once.
+   Reasoned: the early take comes from the way the DaemonSet counts unavailable pods, which the remedies do not touch, and the second loss stays because a pod waits for no result of a site whose peer it does not hold.
    To decide later: whether the operator guards against the two losses, and whether a test asserts on them.
 4. **The controller's memory at the capacity target exceeded half the limit of 128Mi.**
    One run of five peaked above 64 MiB: see [the controller's memory](../milestones/2026-12-m4c-e2e.md#the-controllers-memory).
    Plan 4c raised the limit to 192Mi and the request to 96Mi, by the rule of its Task 9.
    The maintainer decided on 2026-12-28 that the two numbers stand.
-   Not established: why the peak differs from run to run, and what live tunnels add.
+   The one run with the two remedies peaked at 66.4 MiB, the largest on record: see [the gate of the two remedies](../milestones/2026-12-m4c-findings.md#the-stickiness-and-the-controllers-memory).
+   By the same rule that peak still gives 192Mi.
+   Not established: whether the remedies add to the peak, why the peak differs from run to run, and what live tunnels add.
 5. **`dialin_peer_endpoint_changes_total` does not count a move to another pod.**
    The counter counts per pod, and a pod's first endpoint of a peer is no change.
    After a move by interface restart it read 0, while the remote changed its endpoint once: see [the two readings](../milestones/2026-12-m4c-e2e.md#the-two-readings-of-one-endpoint-change).
@@ -76,7 +79,8 @@ Findings 1 to 4 hold the state after the plan of the two remedies and after the 
    Not established: nothing, because the code gives the reason.
    To decide: which of the two readings the spec's expectation means.
 6. **The recovery after packet loss varies widely.**
-   The values of all runs are under [all runs on record](../milestones/2026-12-m4c-e2e.md#all-runs-on-record).
+   The values of the runs of plan 4c are under [all runs on record](../milestones/2026-12-m4c-e2e.md#all-runs-on-record).
+   The two gates after it had 2.1 and 74.1 s on kindnet and 4.1 and 3.1 s on Cilium: see [the stickiness](../milestones/2026-12-m4c-findings.md#the-stickiness-and-the-controllers-memory).
    Not established: the cause of the spread.
    To decide: nothing on its own, because the values are part of the data for risk 6.
 
@@ -132,17 +136,17 @@ The calls and the facts are those of the [plan of the two remedies](2027-01-01-p
   When a UDP Service with a selector has no such object, the write of the label wakes the controller, and the selector can go milliseconds later.
   An object that the control plane began to write before it saw the label can still arrive after that, without the label.
   That is reasoned; no run showed it.
-- **`make test-stickiness` and `make test-controller-memory` have not run with the two remedies.**
-  The gate ran `make test-e2e` with them on both CNIs.
+- **What else the control plane does with the `Endpoints` object** (K51) is read and was not run.
+  It writes a mirrored slice again when somebody changes or deletes it, and it deletes a slice that it has already mirrored when the object gets the label.
+  It writes an `Endpoints` object that is deleted while the Service has a selector again at once, and it deletes the object with the Service.
+  The gate ran [the other parts of K51](../milestones/2026-12-m4c-findings.md#the-mirrored-slice-without-the-product) without the product, and the same setup would show these.
+- **The returning node has not run with the two remedies on Cilium.**
+  The gate ran `make test-e2e` and `make test-stickiness` with them on both CNIs, and `make test-controller-memory` on kindnet.
   Of `make test-measure` it ran the rollouts on both CNIs and the returning node on kindnet only.
 - **The upgrade from the released v0.1.0** ran once, by hand, on kindnet, and no call failed (C108).
   Every node was healthy and every gateway pod Ready.
   It has not run on Cilium, with a gateway pod that is not Ready, or for a site whose only peer is on the node that is replaced.
   No test of the repository covers it.
-- **The install page names the check before the upgrade after the upgrade.**
-  `docs/sources/how-to/install.md`: "Upgrade from 0.1.0" tells its reader to check that every gateway pod is ready before `helm upgrade`, and the section before it prints the `helm upgrade`.
-  A reader who works from top to bottom has run the command by then.
-  A pointer in front of the command, or the check in that place, would mend it.
 - **The `LoadBalancer` type** has not run with the pods' own slices, nor with a leftover slice of the control plane.
 - **The bound of 4 s on the wait for the first probe results** (C96) has not run at the capacity target.
 - **A cluster without the `Endpoints` API.**
@@ -251,6 +255,16 @@ No run showed a wrong behaviour from one of them.
 - **`internal/epslices/slices.go` holds three concerns in one file:** the site slices, the slice of the UDP Service and the take-over from other writers.
 - **Each read of `Endpoints` logs the API server's deprecation warning** while the controller waits for the label.
   `internal/controller/gateway.go`, `mayBeMirrored`: on Kubernetes 1.33 or later that is a second line per reconcile.
+- **The log line of the wait names an `Endpoints` object that may not exist.**
+  `internal/controller/gateway.go`, `applyWireGuardService`: the line says that the Service waits until its label is on "its Endpoints object".
+  It also appears, for one reconcile, when the Service lacks the label and no such object exists.
+  A later change would name the two cases apart: the Service gets the label in this reconcile, or the object still lacks it.
+- **The diagnostics of a failed test print the status of site acme, whatever gateway the test looks at.**
+  `e2e/restart/diagnostics.go`, `logController`: a red `TestRestartRecoveryOfTheOnlyPod` lacks the status of its site `lone`.
+  A later change would print the status of every site of the harness's gateway, as `logGatewaySlices` does with the slices.
+- **The log text "deleted the slices of a dead member" covers the site slices only.**
+  `internal/gateway/serve.go`, `cleanupLoop`, and `internal/controller/members.go`, `deleteDeadSlices`: the slice of the UDP Service stays (C102).
+  A later change would write "site slices" in both, and in `internal/controller/members_test.go`, which asserts the text.
 
 ## Not in plan 4c
 

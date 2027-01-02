@@ -1323,8 +1323,8 @@ Three layers, each used for what only it can prove.
     the API shows the new pod Ready and deletes the pod on the other server
     at once, in four rounds with the order swapped each round. No call fails,
     and the API always shows a ready endpoint of the site. On Cilium it
-    failed before the readiness above and passes with it; it has not run on
-    kindnet.
+    failed before the readiness above and passes with it. It passes on
+    kindnet too, where it has run with that readiness only.
   - `TestRestartingPodKeepsItsTunnelsBeforeReady` in `make test-restart`,
     part of `make test-e2e`: a restarted pod with four listed peers, of which
     one remote is cut off, so the takeover stays open. When the other three
@@ -1351,18 +1351,18 @@ Three layers, each used for what only it can prove.
     - A peer moved by restarting its interface (expected: settles on the
       new server with one endpoint change): the remote's endpoint changed
       once, the new pod held the peer within one sample, the old pod let
-      go 46 s to 48 s after the move, and 4 to 6 calls failed.
+      go 46 s to 48 s after the move, and 3 to 9 calls failed.
       `dialin_peer_endpoint_changes_total` read 0, because it counts per
       pod.
     - Packet loss between a peer and its server until the pod lets go of
       the peer, which took 45 s to 47 s (records how long the tunnel
       needs after the path heals): the site's calls settled on its other
-      peer after 7 s to 10 s, and the tunnel was back 3.2 s to 77.1 s
+      peer after 7 s to 10 s, and the tunnel was back 2.1 s to 77.1 s
       after the path healed.
   - `make test-controller-memory`, on demand, with kindnet only: the
     controller's working set with 500 sites, 1500 peers and 1500 ports
     and no remote, against a bound of half the chart's memory limit. The
-    peak was 52.9 MiB to 65.2 MiB in six runs, and the chart's limit
+    peak was 52.9 MiB to 66.4 MiB in seven runs, and the chart's limit
     became 192Mi.
   - `make test-measure`, on demand: four measurements that print
     `measure:` lines and assert the end state only. They record a
