@@ -108,15 +108,17 @@ func (w *worker) sweepSlices(ctx context.Context, gw *v1alpha1.DialinGateway,
 	var errs []error
 	for _, value := range sets.List(gone) {
 		nodeSelector := labels.Merge(selector, labels.Set{epslices.LabelNode: value}).String()
+		deleted := "deleted all slices of a node that left the gateway"
 		if ofGateway.Has(value) {
 			nodeSelector += "," + epslices.LabelSite
+			deleted = "deleted the site slices of a gateway node that failed"
 		}
 		if err := api.DeleteCollection(ctx, metav1.DeleteOptions{},
 			metav1.ListOptions{LabelSelector: nodeSelector}); err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		logf.FromContext(ctx).Info("deleted the slices of a node that left the gateway or failed", "node", value)
+		logf.FromContext(ctx).Info(deleted, "node", value)
 	}
 	return errors.Join(errs...)
 }

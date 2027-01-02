@@ -125,10 +125,10 @@ func (g *Gateway) deleteSlices(w *epslices.Writer) {
 	// Slices left behind are deleted by the other pods once the pod's member
 	// Lease has expired.
 	if err := w.DeleteAll(ctx); err != nil {
-		g.log.Warn("delete the pod's endpoint slices at shutdown failed", "node", g.opts.Node, "error", err)
+		g.log.Warn("delete the slices of the pod's sites at shutdown failed", "node", g.opts.Node, "error", err)
 		return
 	}
-	g.log.Info("deleted the pod's endpoint slices at shutdown", "node", g.opts.Node)
+	g.log.Info("deleted the slices of the pod's sites at shutdown", "node", g.opts.Node)
 }
 
 // shutdownProxy closes the site ports and waits up to DrainTimeout for the

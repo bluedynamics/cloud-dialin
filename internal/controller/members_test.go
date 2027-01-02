@@ -1212,6 +1212,43 @@ func TestDeadMemberLogsQuietlyWhileItStaysDead(t *testing.T) {
 	assert.Contains(t, lines[2], "deleted the slices of a dead member")
 }
 
+// On a gateway node that failed the sweep deletes the site slices only, so its
+// log line says so; the slices of a node that left the gateway all go.
+func TestSweepLogsWhichSlicesItDeleted(t *testing.T) {
+	const ns = "members-sweep-log"
+	cached, cs, clk := timerFixture(ns)
+	failed := &corev1.Node{}
+	require.NoError(t, cached.Get(t.Context(), types.NamespacedName{Name: "worker-1"}, failed))
+	failed.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionUnknown}}
+	require.NoError(t, cached.Status().Update(t.Context(), failed))
+	for _, node := range []string{"worker-1", "gone"} {
+		for _, slice := range []*discoveryv1.EndpointSlice{testSlice(ns, "acme", node, "gw-"+node), wireGuardSlice(ns, node)} {
+			require.NoError(t, cs.Tracker().Add(slice))
+		}
+	}
+	var mu sync.Mutex
+	var lines []string
+	logger := funcr.New(func(_, args string) {
+		mu.Lock()
+		defer mu.Unlock()
+		lines = append(lines, args)
+	}, funcr.Options{})
+
+	startTimersIn(t, logr.NewContext(t.Context(), logger), cached, cs, clk, nil, nil)(1)
+
+	list, err := cs.DiscoveryV1().EndpointSlices(ns).List(t.Context(), metav1.ListOptions{})
+	require.NoError(t, err)
+	require.Len(t, list.Items, 1)
+	assert.Equal(t, wireGuardSlice(ns, "worker-1").Name, list.Items[0].Name)
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, lines, 2)
+	assert.Contains(t, lines[0], "deleted all slices of a node that left the gateway")
+	assert.Contains(t, lines[0], `"node"="gone"`)
+	assert.Contains(t, lines[1], "deleted the site slices of a gateway node that failed")
+	assert.Contains(t, lines[1], `"node"="worker-1"`)
+}
+
 // A slice of an earlier version is named "<service>.<node>". The sweep selects
 // by the node label, so it removes such a slice of a node that left too.
 func TestSweepRemovesOldNamedSlices(t *testing.T) {
