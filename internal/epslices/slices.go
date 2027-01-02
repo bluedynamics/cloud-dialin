@@ -16,6 +16,7 @@ limitations under the License.
 
 // Package epslices writes the EndpointSlices that tell a site's Service which
 // gateway pods hold the site, and removes the slices of dead or leaving pods.
+// It also writes the one that names a pod in the gateway's WireGuard Service.
 package epslices
 
 import (
@@ -25,6 +26,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync/atomic"
 
@@ -45,10 +47,14 @@ import (
 const (
 	// LabelGateway names the gateway a slice belongs to.
 	LabelGateway = "dialin.bluedynamics.eu/gateway"
-	// LabelSite names the site a slice serves.
+	// LabelSite names the site a slice serves; the slice of the WireGuard
+	// Service has none.
 	LabelSite = "dialin.bluedynamics.eu/site"
 	// ManagedBy is the value of the managed-by label on every slice written here.
 	ManagedBy = "dialin.bluedynamics.eu"
+	// GatewayPortName is the name of the port of the WireGuard Service and of
+	// the port in its slices: a data plane matches the two by name.
+	GatewayPortName = "wireguard"
 
 	labelServiceName = "kubernetes.io/service-name"
 	labelManagedBy   = "endpointslice.kubernetes.io/managed-by"
@@ -76,8 +82,17 @@ type Options struct {
 	Identity  string // the identity of this start of the pod, which its slices carry in LabelPod
 	Zone      string // "" when the node has no zone label
 	PodIP     netip.Addr
-	Logger    *slog.Logger
+	// GatewayPort is the UDP port of the pod's WireGuard device. With 0 the
+	// writer keeps no slice of the WireGuard Service and takes nothing over.
+	GatewayPort int32
+	// Owner, when set, owns the slice of the WireGuard Service: the
+	// DialinGateway, so that deleting it removes the slice (C34).
+	Owner  *metav1.OwnerReference
+	Logger *slog.Logger
 }
+
+// GatewayServiceName is the name of the gateway's WireGuard Service.
+func GatewayServiceName(gateway string) string { return gateway + "-wireguard" }
 
 // Name returns the slice name "<serviceName>.<identity>". A service name is a
 // DNS-1035 label and cannot contain a dot, so two pairs never share a name. The
@@ -133,6 +148,38 @@ func Build(d Desired, o Options) *discoveryv1.EndpointSlice {
 	}
 }
 
+// BuildGateway returns the pod's slice of the gateway's WireGuard Service: the
+// pod with the device's UDP port, always ready and serving. kube-proxy deletes
+// the UDP flows of an endpoint that does not serve, and with them the pod's
+// tunnels, so the slice must not follow the pod's readiness. It has no
+// LabelPod: it stays while the pod drains, and when other pods judge the pod
+// dead, whose node may come back with its tunnels.
+func BuildGateway(o Options) *discoveryv1.EndpointSlice {
+	service := GatewayServiceName(o.Gateway)
+	var owners []metav1.OwnerReference
+	if o.Owner != nil {
+		owners = []metav1.OwnerReference{*o.Owner}
+	}
+	return &discoveryv1.EndpointSlice{
+		Name:            Name(service, o.Identity),
+		Namespace:       o.Namespace,
+		OwnerReferences: owners,
+		Labels: map[string]string{
+			labelServiceName: service,
+			labelManagedBy:   ManagedBy,
+			LabelGateway:     o.Gateway,
+			LabelNode:        LabelValue(o.Node),
+		},
+		AddressType: discoveryv1.AddressTypeIPv4,
+		Endpoints:   []discoveryv1.Endpoint{o.endpoint(true)},
+		Ports: []discoveryv1.EndpointPort{{
+			Name:     new(GatewayPortName),
+			Port:     new(o.GatewayPort),
+			Protocol: new(corev1.ProtocolUDP),
+		}},
+	}
+}
+
 // endpoint returns the pod as an endpoint that serves when it is ready.
 func (o Options) endpoint(ready bool) discoveryv1.Endpoint {
 	ep := discoveryv1.Endpoint{
@@ -150,20 +197,23 @@ func (o Options) endpoint(ready bool) discoveryv1.Endpoint {
 	return ep
 }
 
-// Writer keeps the pod's slices equal to what the pod holds. Sync must be
-// called from one goroutine at a time; Resync may be called from any.
+// Writer keeps the pod's slices equal to what the pod holds, and its slice of
+// the WireGuard Service. Sync must be called from one goroutine at a time;
+// Resync may be called from any.
 type Writer struct {
 	opts   Options
 	resync atomic.Bool
 
-	// Only Sync and DeleteAll touch these.
-	cleared    bool                                  // the node's slices were deleted once
+	// Only Sync, DeleteAll and DeleteGateway touch these.
+	cleared    bool                                  // the node was made ready for the pod's slices once
 	remembered map[string]*discoveryv1.EndpointSlice // by slice name; what the API last returned
 }
 
 // NewWriter returns a Writer. The first Sync deletes every slice of the
 // gateway labelled with this node, in one DeleteCollection, before it
-// creates any: a crashed predecessor on the node may have left them.
+// creates any: a crashed predecessor on the node may have left them. With a
+// GatewayPort it then also takes over the node's endpoint in the WireGuard
+// Service, see takeOver.
 func NewWriter(o Options) *Writer {
 	if o.Logger == nil {
 		o.Logger = slog.Default()
@@ -189,8 +239,10 @@ func selector(o Options, key, name string) metav1.ListOptions {
 	}.String()}
 }
 
-// Sync makes the API match desired for this node and returns the joined errors
-// of the slices that failed; one failure does not stop the others.
+// Sync makes the API match desired for this node, and the slice of the
+// WireGuard Service first, when it has one. It returns the joined errors of the
+// slices that failed; one failure does not stop the others. When a step before
+// the first write fails it writes none, and the next Sync starts over.
 func (w *Writer) Sync(ctx context.Context, desired []Desired) error {
 	if !w.cleared {
 		// The first Sync writes every slice afresh; a Resync asked for
@@ -199,6 +251,10 @@ func (w *Writer) Sync(ctx context.Context, desired []Desired) error {
 		if err := w.clearNode(ctx); err != nil {
 			return err
 		}
+		if err := w.takeOver(ctx); err != nil {
+			return err
+		}
+		w.cleared = true
 	} else if w.resync.Swap(false) {
 		if err := w.load(ctx); err != nil {
 			w.Resync()
@@ -206,13 +262,18 @@ func (w *Writer) Sync(ctx context.Context, desired []Desired) error {
 		}
 	}
 	var errs []error
-	want := make(map[string]bool, len(desired))
-	for _, d := range desired {
-		s := Build(d, w.opts)
+	want := make(map[string]bool, len(desired)+1)
+	put := func(s *discoveryv1.EndpointSlice) {
 		want[s.Name] = true
 		if err := w.write(ctx, s); err != nil {
 			errs = append(errs, err)
 		}
+	}
+	if w.opts.GatewayPort != 0 {
+		put(BuildGateway(w.opts))
+	}
+	for _, d := range desired {
+		put(Build(d, w.opts))
 	}
 	for name, old := range w.remembered {
 		if want[name] {
@@ -234,9 +295,68 @@ func (w *Writer) clearNode(ctx context.Context) error {
 		return err
 	}
 	w.remembered = map[string]*discoveryv1.EndpointSlice{}
-	w.cleared = true
 	w.opts.Logger.Info("deleted the node's endpoint slices before writing its own", "node", w.opts.Node)
 	return nil
+}
+
+// takeOver removes the node's endpoints from the slices of the WireGuard
+// Service that another writer manages, and deletes such a slice when it has no
+// endpoint left. The control plane wrote them while the Service had a selector,
+// and leaves them when the selector goes. No pod address may be in two slices
+// of one Service: a data plane drops the address when one of them goes, or
+// takes its conditions from either.
+func (w *Writer) takeOver(ctx context.Context) error {
+	if w.opts.GatewayPort == 0 {
+		return nil
+	}
+	service := GatewayServiceName(w.opts.Gateway)
+	log := w.opts.Logger.With("service", service, "node", w.opts.Node)
+	list, err := w.opts.slices().List(ctx, metav1.ListOptions{
+		LabelSelector: labelServiceName + "=" + service + "," + labelManagedBy + "!=" + ManagedBy,
+	})
+	if err != nil {
+		log.Warn("list the endpoint slices of other writers failed", "error", err)
+		return err
+	}
+	for i := range list.Items {
+		s := &list.Items[i]
+		changed, err := w.removeNode(ctx, s)
+		if err != nil {
+			log.Warn("take over the node's endpoint failed", "slice", s.Name, "error", err)
+			return err
+		}
+		if changed {
+			log.Info("took over the node's endpoint from another writer's endpoint slice", "slice", s.Name)
+		}
+	}
+	return nil
+}
+
+// removeNode removes the node's endpoints from s, which another writer
+// manages, or deletes s when it has no endpoint left, and reports whether it
+// had to. Both calls fail with a Conflict when s has changed since it was read:
+// an endpoint of another node must not go with it, as nobody would write it
+// again. A slice that is gone is no error.
+func (w *Writer) removeNode(ctx context.Context, s *discoveryv1.EndpointSlice) (bool, error) {
+	left := slices.DeleteFunc(slices.Clone(s.Endpoints), func(e discoveryv1.Endpoint) bool {
+		return e.NodeName != nil && *e.NodeName == w.opts.Node
+	})
+	var err error
+	switch {
+	case len(left) == 0:
+		err = w.opts.slices().Delete(ctx, s.Name, metav1.DeleteOptions{
+			Preconditions: &metav1.Preconditions{ResourceVersion: &s.ResourceVersion},
+		})
+	case len(left) < len(s.Endpoints):
+		s.Endpoints = left
+		_, err = w.opts.slices().Update(ctx, s, metav1.UpdateOptions{})
+	default:
+		return false, nil
+	}
+	if apierrors.IsNotFound(err) {
+		err = nil
+	}
+	return err == nil, err
 }
 
 // load replaces the remembered state with the slices the API holds for this
@@ -262,9 +382,13 @@ func sameContent(a, b *discoveryv1.EndpointSlice) bool {
 		equality.Semantic.DeepEqual(a.Ports, b.Ports)
 }
 
-// sliceLog returns the logger for the calls on s, with its site and the node.
+// sliceLog returns the logger for the calls on s, with its site, or its
+// Service when it has no site, and the node.
 func (w *Writer) sliceLog(s *discoveryv1.EndpointSlice) *slog.Logger {
-	return w.opts.Logger.With("site", s.Labels[LabelSite], "node", w.opts.Node)
+	if site, ok := s.Labels[LabelSite]; ok {
+		return w.opts.Logger.With("site", site, "node", w.opts.Node)
+	}
+	return w.opts.Logger.With("service", s.Labels[labelServiceName], "node", w.opts.Node)
 }
 
 func (w *Writer) write(ctx context.Context, s *discoveryv1.EndpointSlice) error {
@@ -320,13 +444,24 @@ func (w *Writer) remove(ctx context.Context, s *discoveryv1.EndpointSlice) error
 	return nil
 }
 
-// DeleteAll deletes every slice of this pod, in one DeleteCollection, and
-// forgets what the Writer remembered; the drain calls it.
+// DeleteAll deletes the slices of this pod's sites, in one DeleteCollection,
+// and forgets what the Writer remembered; the drain calls it. It leaves the
+// slice of the WireGuard Service, which has no LabelPod, for DeleteGateway.
 func (w *Writer) DeleteAll(ctx context.Context) error {
 	err := DeletePod(ctx, w.opts, w.opts.Identity)
 	w.remembered = map[string]*discoveryv1.EndpointSlice{}
 	w.cleared = false
 	return err
+}
+
+// DeleteGateway deletes the pod's slice of the WireGuard Service; one that is
+// gone is no error. The drain calls it last, when the tunnels have served their
+// last connection.
+func (w *Writer) DeleteGateway(ctx context.Context) error {
+	if w.opts.GatewayPort == 0 {
+		return nil
+	}
+	return w.remove(ctx, BuildGateway(w.opts))
 }
 
 // DeletePod deletes the gateway's slices labelled with pod, in one DeleteCollection.

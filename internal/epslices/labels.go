@@ -32,7 +32,8 @@ const (
 	// pod's name with a suffix of its own per start. So the slices of a dead
 	// or leaving start go with one call that cannot hit those of the start
 	// that replaces it on the node, whether a new pod or the same pod after
-	// a container restart (C20).
+	// a container restart (C20). The slice of the WireGuard Service has no
+	// such label, so these deletes leave it.
 	LabelPod = "dialin.bluedynamics.eu/pod"
 
 	labelCut        = 50
