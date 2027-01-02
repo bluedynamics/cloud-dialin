@@ -83,9 +83,9 @@ func (h *harness) followLogs(t *testing.T, pod *corev1.Pod) {
 // dumpDiagnostics logs what tells a missing datagram (risk 1) from a missing
 // tunnel (risk 2), and where callers are sent: the remotes' view of their
 // tunnels, the old and the new gateway pod's logs and status on worker-1, the
-// address state, the site's EndpointSlices, the controller's view, and the
-// connection tracking of remote A's flow on worker-1. Every part is best
-// effort.
+// address state, the EndpointSlices of the gateway's sites, the controller's
+// view, and the connection tracking of remote A's flow on worker-1. Every part
+// is best effort.
 func (h *harness) dumpDiagnostics(t *testing.T) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
@@ -98,7 +98,7 @@ func (h *harness) dumpDiagnostics(t *testing.T) {
 	h.logOldPod(t)
 	h.logWorker1Pods(ctx, t)
 	h.logAddressState(ctx, t)
-	h.logSiteSlices(ctx, t, siteName)
+	h.logGatewaySlices(ctx, t)
 	h.logController(ctx, t)
 	if h.cilium {
 		h.logCiliumConntrack(ctx, t)
@@ -189,6 +189,22 @@ func (h *harness) logSite(ctx context.Context, t *testing.T, site string) {
 	h.logSiteSlices(ctx, t, site)
 	h.logSiteStatus(ctx, t, site)
 	h.logSiteBackends(ctx, t, site)
+}
+
+// logGatewaySlices logs the EndpointSlices of every site of the gateway under
+// test, which is not always that of siteName (soloGateway).
+func (h *harness) logGatewaySlices(ctx context.Context, t *testing.T) {
+	t.Helper()
+	var sites v1alpha1.DialinSiteList
+	if err := h.api.List(ctx, &sites, client.InNamespace(namespace)); err != nil {
+		logSection(t, "the sites of DialinGateway "+h.gateway, "", err)
+		return
+	}
+	for i := range sites.Items {
+		if site := &sites.Items[i]; site.Spec.GatewayRef.Name == h.gateway {
+			h.logSiteSlices(ctx, t, site.Name)
+		}
+	}
 }
 
 // logSiteSlices logs site's EndpointSlices: per slice its node, its

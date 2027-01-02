@@ -197,8 +197,8 @@ func (h *harness) changeBystanderBeforeReady(t *testing.T, round int, pairs []pa
 		case ok == 0:
 			t.Errorf("round %d: no call to %s was answered", round, p.name)
 		case 4*wg0 < ok:
-			t.Errorf("round %d: wg0 answered %d of %d calls to %s, want at least a quarter: the calls did not go "+
-				"through the restarted pod", round, wg0, ok, p.name)
+			t.Errorf("round %d: wg0 answered %d of %d calls to %s, want at least a quarter: too few of the "+
+				"calls went through the restarted pod", round, wg0, ok, p.name)
 		}
 	}
 	for i, p := range pairs {

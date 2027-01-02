@@ -94,10 +94,19 @@ func TestRolloutLosesNoCall(t *testing.T) {
 //
 // It does not show that never more than one server is out. When the node
 // returns, the DaemonSet can take the next node's pod while the returned node
-// has no ready pod yet. Acme cannot see that, because worker-4 is not one of
-// its two servers. The rollout log prints the most gateway nodes without a
-// ready pod that one sample saw, and for how long; the number is logged, not
-// asserted.
+// has no ready pod yet (K42). That alone cannot cost acme a call, because
+// worker-4 is not one of its two servers, worker-1 and worker-3. The rollout
+// log prints the most gateway nodes without a ready pod that one sample saw,
+// and for how long; the number is logged, not asserted.
+//
+// So a failed call of acme counts as the returning node's only when the log
+// shows that the DaemonSet took one of acme's servers while the other had no
+// ready pod, after the line that says "unpaused" (C99). Either of two lines
+// shows it. The rollout log names each node's pod and its readiness: its first
+// line without the old pod of one server has no ready pod on the other. The
+// hand-over's line has a negative pod_ready_to_delete_ms: the pod on the
+// server that came second was deleted before the new pod on the first one was
+// Ready. Any other failure is a finding.
 func TestRolloutWaitsForADownNode(t *testing.T) {
 	h := setup(t)
 	ctx := t.Context()
