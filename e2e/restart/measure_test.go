@@ -709,20 +709,10 @@ func TestMeasureReturningNode(t *testing.T) {
 		returningSite{siteName, siteURL, h.shortNodes([]string{h.worker1, h.worker3}),
 			[]string{h.remoteA.body, h.remoteB.body}},
 		returningSite{otherSiteName, otherURL, h.shortNodes([]string{h.worker4}), []string{h.remoteC.body}})
-	// C92: per site pair-w<N> its host's letter, worker-N, and the tunnel
-	// addresses of wg0 and wg1.
-	for n, p := range []struct{ letter, node, wg0, wg1 string }{
-		{"g", h.worker1, "10.33.0.50", "10.33.0.51"},
-		{"h", h.worker2, "10.33.0.60", "10.33.0.61"},
-		{"i", h.worker3, "10.33.0.70", "10.33.0.71"},
-	} {
-		name := fmt.Sprintf("pair-w%d", n+1)
-		ho := newHost("dialin-remote-"+p.letter, "remote-"+p.letter,
-			newIface(t, "wg0", h.worker4, p.wg0, "120"),
-			newIface(t, "wg1", p.node, p.wg1, "121"))
-		h.addHostSite(t, name, ho)
-		sites = append(sites, returningSite{name, "http://" + name + "/", h.shortNodes([]string{h.worker4, p.node}),
-			[]string{ho.ifaceBody(ho.ifaces[0]), ho.ifaceBody(ho.ifaces[1])}})
+	for _, p := range h.addPairSites(t) { // C92
+		wg0, wg1 := p.host.ifaces[0], p.host.ifaces[1]
+		sites = append(sites, returningSite{p.name, p.url, h.shortNodes([]string{wg0.node, wg1.node}),
+			[]string{p.host.ifaceBody(wg0), p.host.ifaceBody(wg1)}})
 	}
 	names := make([]string, 0, len(sites))
 	for _, s := range sites {

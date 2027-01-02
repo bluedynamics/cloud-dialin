@@ -54,7 +54,7 @@ const (
 // gatewayPods lists the gateway pods on node, terminating ones included.
 func (h *harness) gatewayPods(ctx context.Context, node string) ([]corev1.Pod, error) {
 	list, err := h.cs.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{
-		LabelSelector: labels.SelectorFromSet(podLabels).String(),
+		LabelSelector: labels.SelectorFromSet(podLabelsOf(h.gateway)).String(),
 		FieldSelector: fields.OneTermEqualSelector("spec.nodeName", node).String(),
 	})
 	if err != nil {

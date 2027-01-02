@@ -95,6 +95,34 @@ func (ho *host) sitePeers() []v1alpha1.SitePeer {
 	return peers
 }
 
+// pairSite is a site of addPairSites: its name, its port 80 as callers in
+// the cluster reach it, and its one remote host.
+type pairSite struct {
+	name, url string
+	host      *host
+}
+
+// addPairSites adds the three sites of C92: site pair-w<N> has one remote
+// host whose interface wg0 dials worker-4 and whose wg1 dials worker-N. So
+// worker-4 holds a peer of each, and each has a second server.
+func (h *harness) addPairSites(t *testing.T) []pairSite {
+	t.Helper()
+	pairs := make([]pairSite, 0, 3)
+	for n, p := range []struct{ letter, node, wg0, wg1 string }{
+		{"g", h.worker1, "10.33.0.50", "10.33.0.51"},
+		{"h", h.worker2, "10.33.0.60", "10.33.0.61"},
+		{"i", h.worker3, "10.33.0.70", "10.33.0.71"},
+	} {
+		name := fmt.Sprintf("pair-w%d", n+1)
+		ho := newHost("dialin-remote-"+p.letter, "remote-"+p.letter,
+			newIface(t, "wg0", h.worker4, p.wg0, "120"),
+			newIface(t, "wg1", p.node, p.wg1, "121"))
+		h.addHostSite(t, name, ho)
+		pairs = append(pairs, pairSite{name: name, url: "http://" + name + "/", host: ho})
+	}
+	return pairs
+}
+
 // hostsAnswerLimit is how long the interfaces of a site's hosts may take,
 // from the hosts' start, until each has answered a call through the site's
 // Service.
@@ -306,15 +334,15 @@ func killContainer(t *testing.T, name string) {
 	}
 }
 
-// dropBetween drops the UDP datagrams between the remote r and the NodePort
-// of node, both ways, until heal is called: two rules at the top of the
+// dropBetween drops the UDP datagrams between the remote r and r's NodePort
+// on node, both ways, until heal is called: two rules at the top of the
 // FORWARD chain of r's container, which routes between its netns site and
 // eth0 (C80). heal logs the rules' packet counters and deletes the rules;
 // called again, it does nothing. A cleanup calls it.
 func (h *harness) dropBetween(t *testing.T, r *remote, node string) (heal func()) {
 	t.Helper()
 	ip := h.nodeIP(t, node).String()
-	port := strconv.Itoa(nodePort)
+	port := strconv.Itoa(r.nodePort)
 	rules := [][]string{
 		{"-p", "udp", "-d", ip, "--dport", port, "-j", "DROP"},
 		{"-p", "udp", "-s", ip, "--sport", port, "-j", "DROP"},

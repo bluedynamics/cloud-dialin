@@ -173,7 +173,7 @@ func (h *harness) logWorker1Pods(ctx context.Context, t *testing.T) {
 
 func (h *harness) logAddressState(ctx context.Context, t *testing.T) {
 	t.Helper()
-	name := addrstate.ConfigMapName(gatewayName, h.worker1IP)
+	name := addrstate.ConfigMapName(h.gateway, h.worker1IP)
 	cm, err := h.cs.CoreV1().ConfigMaps(namespace).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		logSection(t, "address state "+name, "", err)
@@ -232,8 +232,8 @@ func (h *harness) logSiteStatus(ctx context.Context, t *testing.T, site string) 
 func (h *harness) logController(ctx context.Context, t *testing.T) {
 	t.Helper()
 	gw := &v1alpha1.DialinGateway{}
-	err := h.api.Get(ctx, client.ObjectKey{Namespace: namespace, Name: gatewayName}, gw)
-	logSection(t, "DialinGateway "+gatewayName+": status", asJSON(gw.Status), err)
+	err := h.api.Get(ctx, client.ObjectKey{Namespace: namespace, Name: h.gateway}, gw)
+	logSection(t, "DialinGateway "+h.gateway+": status", asJSON(gw.Status), err)
 	h.logSiteStatus(ctx, t, siteName)
 
 	pods := h.cs.CoreV1().Pods(controllerNamespace)
