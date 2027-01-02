@@ -152,6 +152,15 @@ func (s *stepper) service(t *testing.T) *corev1.Service {
 	return &svc
 }
 
+// labelService gives the Service of the earlier version the label, as the first
+// of the two steps does.
+func (s *stepper) labelService(t *testing.T) {
+	t.Helper()
+	svc := s.service(t)
+	svc.Labels[skipMirror] = "true"
+	require.NoError(t, env.Client.Update(t.Context(), svc))
+}
+
 func (s *stepper) daemonSet(t *testing.T) *appsv1.DaemonSet {
 	t.Helper()
 	var ds appsv1.DaemonSet
@@ -279,8 +288,36 @@ func TestSelectorGoesAfterTheEndpointsObjectHasTheLabel(t *testing.T) {
 	assert.Equal(t, ep.GetResourceVersion(), left.GetResourceVersion(), "the Endpoints object stays as it is")
 }
 
-func TestSelectorGoesAtOnceWithoutAnEndpointsObject(t *testing.T) {
+// Without an Endpoints object the Service gets the label first, too: the
+// control plane may be writing the object at that moment, and once the selector
+// is gone it copies no label to it any more.
+func TestServiceGetsTheLabelBeforeItLosesItsSelector(t *testing.T) {
 	s := formerVersion(t)
+	ds := s.daemonSet(t)
+
+	res, err := s.reconcile(t)
+	require.NoError(t, err)
+	assert.Equal(t, time.Second, res.RequeueAfter)
+	assert.Equal(t, []string{"Service"}, s.writes)
+	waiting := s.service(t)
+	assert.Equal(t, "true", waiting.Labels[skipMirror])
+	assert.Equal(t, formerSelector(), waiting.Spec.Selector)
+	assert.True(t, waiting.Spec.PublishNotReadyAddresses)
+	assert.Equal(t, ds.ResourceVersion, s.daemonSet(t).ResourceVersion)
+	assert.Len(t, s.waitingLines(), 1)
+	assert.Zero(t, s.reads, "the object says nothing while the Service has no label to copy")
+
+	res, err = s.reconcile(t)
+	require.NoError(t, err)
+	assert.Zero(t, res)
+	s.requireOwnEndpoints(t)
+	assert.Equal(t, 1, s.reads)
+}
+
+func TestSelectorGoesAtOnceWithTheLabelAndNoEndpointsObject(t *testing.T) {
+	s := formerVersion(t)
+	s.labelService(t)
+
 	res, err := s.reconcile(t)
 	require.NoError(t, err)
 	assert.Zero(t, res)
@@ -290,6 +327,7 @@ func TestSelectorGoesAtOnceWithoutAnEndpointsObject(t *testing.T) {
 // An Endpoints object that cannot be read may lack the label.
 func TestSelectorStaysWhenTheEndpointsObjectCannotBeRead(t *testing.T) {
 	s := formerVersion(t)
+	s.labelService(t)
 	svc, ds := s.service(t), s.daemonSet(t)
 	s.err = errors.New("the API refuses the read")
 

@@ -344,14 +344,15 @@ const skipMirrorRetry = time.Second
 // mirrors it into an EndpointSlice: that slice would name the pods a second
 // time and keep their addresses when they are gone. It mirrors no object that
 // has the label which the rendered Service has, and copies the Service's labels
-// to the object while the selector is there. So as long as the object exists
-// without the label, the Service keeps its selector, and wait is true: the
-// DaemonSet must wait as well, as the pods of this version write slices of their
-// own next to those that the control plane writes for a selector.
+// to the object while the selector is there. So the first step writes the
+// label, and the Service keeps its selector until it has the label and no
+// object lacks it, see mayBeMirrored. Until then wait is true: the DaemonSet
+// must wait as well, as the pods of this version write slices of their own next
+// to those that the control plane writes for a selector.
 func (r *GatewayReconciler) applyWireGuardService(ctx context.Context,
 	gw *v1alpha1.DialinGateway) (svc *corev1.Service, wait bool, err error) {
 	want, svc := render.WireGuardService(gw), &corev1.Service{}
-	if wait, err = r.wouldBeMirrored(ctx, client.ObjectKeyFromObject(want)); err != nil {
+	if wait, err = r.mayBeMirrored(ctx, client.ObjectKeyFromObject(want)); err != nil {
 		return nil, false, err
 	}
 	if err := r.apply(ctx, gw, want, svc, func() {
@@ -373,15 +374,22 @@ func (r *GatewayReconciler) applyWireGuardService(ctx context.Context,
 	return svc, wait, nil
 }
 
-// wouldBeMirrored reports whether the Service has a selector and an Endpoints
-// object that the control plane would mirror once the selector goes.
-func (r *GatewayReconciler) wouldBeMirrored(ctx context.Context, service client.ObjectKey) (bool, error) {
+// mayBeMirrored reports whether the control plane may mirror the Endpoints
+// object of a Service with a selector once the selector goes: when the object
+// lacks the label, and when the Service itself lacks it, whether there is an
+// object or not. The control plane may then be writing one, for a young Service
+// or after somebody deleted it, and it copies no label to the object of a
+// Service without a selector.
+func (r *GatewayReconciler) mayBeMirrored(ctx context.Context, service client.ObjectKey) (bool, error) {
 	var svc corev1.Service
 	if err := r.Client.Get(ctx, service, &svc); err != nil {
 		return false, client.IgnoreNotFound(err)
 	}
 	if len(svc.Spec.Selector) == 0 {
 		return false, nil
+	}
+	if svc.Labels[discoveryv1.LabelSkipMirror] != "true" {
+		return true, nil
 	}
 	// The labels are all that counts, and the type corev1.Endpoints is
 	// deprecated.
