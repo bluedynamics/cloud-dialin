@@ -109,18 +109,6 @@ func Build(d Desired, o Options) *discoveryv1.EndpointSlice {
 			Protocol: new(corev1.ProtocolTCP),
 		})
 	}
-	ep := discoveryv1.Endpoint{
-		Addresses: []string{o.PodIP.String()},
-		NodeName:  new(o.Node),
-		Conditions: discoveryv1.EndpointConditions{
-			Ready:       new(d.Ready),
-			Serving:     new(d.Ready),
-			Terminating: new(false),
-		},
-	}
-	if o.Zone != "" {
-		ep.Zone = new(o.Zone)
-	}
 	var owners []metav1.OwnerReference
 	if d.SiteUID != "" {
 		owners = []metav1.OwnerReference{{
@@ -140,9 +128,26 @@ func Build(d Desired, o Options) *discoveryv1.EndpointSlice {
 			LabelPod:         LabelValue(o.Identity),
 		},
 		AddressType: discoveryv1.AddressTypeIPv4,
-		Endpoints:   []discoveryv1.Endpoint{ep},
+		Endpoints:   []discoveryv1.Endpoint{o.endpoint(d.Ready)},
 		Ports:       ports,
 	}
+}
+
+// endpoint returns the pod as an endpoint that serves when it is ready.
+func (o Options) endpoint(ready bool) discoveryv1.Endpoint {
+	ep := discoveryv1.Endpoint{
+		Addresses: []string{o.PodIP.String()},
+		NodeName:  new(o.Node),
+		Conditions: discoveryv1.EndpointConditions{
+			Ready:       new(ready),
+			Serving:     new(ready),
+			Terminating: new(false),
+		},
+	}
+	if o.Zone != "" {
+		ep.Zone = new(o.Zone)
+	}
+	return ep
 }
 
 // Writer keeps the pod's slices equal to what the pod holds. Sync must be
@@ -205,7 +210,7 @@ func (w *Writer) Sync(ctx context.Context, desired []Desired) error {
 	for _, d := range desired {
 		s := Build(d, w.opts)
 		want[s.Name] = true
-		if err := w.write(ctx, d.Site, s); err != nil {
+		if err := w.write(ctx, s); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -213,7 +218,7 @@ func (w *Writer) Sync(ctx context.Context, desired []Desired) error {
 		if want[name] {
 			continue
 		}
-		if err := w.remove(ctx, name, old.Labels[LabelSite]); err != nil {
+		if err := w.remove(ctx, old); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -257,8 +262,13 @@ func sameContent(a, b *discoveryv1.EndpointSlice) bool {
 		equality.Semantic.DeepEqual(a.Ports, b.Ports)
 }
 
-func (w *Writer) write(ctx context.Context, site string, s *discoveryv1.EndpointSlice) error {
-	log := w.opts.Logger.With("site", site, "node", w.opts.Node)
+// sliceLog returns the logger for the calls on s, with its site and the node.
+func (w *Writer) sliceLog(s *discoveryv1.EndpointSlice) *slog.Logger {
+	return w.opts.Logger.With("site", s.Labels[LabelSite], "node", w.opts.Node)
+}
+
+func (w *Writer) write(ctx context.Context, s *discoveryv1.EndpointSlice) error {
+	log := w.sliceLog(s)
 	old, ok := w.remembered[s.Name]
 	if ok && sameContent(old, s) {
 		return nil
@@ -295,18 +305,18 @@ func (w *Writer) write(ctx context.Context, site string, s *discoveryv1.Endpoint
 	return nil
 }
 
-// remove deletes the slice name. A slice that is already gone is not an
-// error, and is not logged as deleted.
-func (w *Writer) remove(ctx context.Context, name, site string) error {
-	err := w.opts.slices().Delete(ctx, name, metav1.DeleteOptions{})
+// remove deletes the slice with the name of s. A slice that is already gone
+// is not an error, and is not logged as deleted.
+func (w *Writer) remove(ctx context.Context, s *discoveryv1.EndpointSlice) error {
+	err := w.opts.slices().Delete(ctx, s.Name, metav1.DeleteOptions{})
 	switch {
 	case err == nil:
-		w.opts.Logger.Info("deleted endpoint slice", "site", site, "node", w.opts.Node)
+		w.sliceLog(s).Info("deleted endpoint slice")
 	case !apierrors.IsNotFound(err):
-		w.opts.Logger.Warn("delete endpoint slice failed", "site", site, "node", w.opts.Node, "error", err)
+		w.sliceLog(s).Warn("delete endpoint slice failed", "error", err)
 		return err
 	}
-	delete(w.remembered, name)
+	delete(w.remembered, s.Name)
 	return nil
 }
 
