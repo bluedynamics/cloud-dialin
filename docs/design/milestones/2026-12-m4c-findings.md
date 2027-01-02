@@ -9,9 +9,9 @@ The follow-up plan changed nothing under `internal/`, `cmd/`, `api/` and `charts
 
 A second investigation on 2027-01-01 found the cause of the timeouts of a returned pod on kindnet, which the follow-up plan had left open.
 The [plan of the two remedies](../plans/2027-01-01-p4c-remedies.md) then changed the operator: a pod reports Ready after its sites' first probe results, and each pod writes its own slice of the gateway's UDP Service.
-Its results are under [The remedy](#the-remedy) and [The returned pod's timeouts on kindnet](#the-returned-pods-timeouts-on-kindnet).
+Its results are under [The remedy](#the-remedy) and [The returned pod's timeouts on kindnet](#the-returned-pods-timeouts-on-kindnet), and its gate is under [The gate of the two remedies](#the-gate-of-the-two-remedies).
 Every other section describes the runs of December 2026, without the remedies, unless it says otherwise.
-In those sections "the plan" and "this plan" mean the follow-up plan.
+In those sections "the plan" and "this plan" mean the follow-up plan, and "the gate" means its gate of December 2026.
 
 The state of the findings:
 
@@ -34,8 +34,9 @@ What the maintainer decides is under [Open points for the maintainer](#open-poin
 What the investigations and the two plans left open is under [What is not determined](#what-is-not-determined).
 
 Code: branch `test/p4c-e2e`.
-The gate ran on the commit "docs: say who can add an e2e label", before the commits of this record.
-[The gates](#the-gates) list every run.
+The gate of December 2026 ran on the commit "docs: say who can add an e2e label", before the commits of this record.
+[The gates](#the-gates) list every run of it.
+[The gate of the two remedies](#the-gate-of-the-two-remedies) names its own commit and lists its own runs.
 The logs, the raw events and the scripts that read them stay on the machine that ran them and are not part of the repository.
 A time of day is the local time of that machine, one hour ahead of UTC.
 
@@ -432,7 +433,7 @@ The call loops of the forced hand-overs made 8649 calls, 1800 on port 80 and 684
 By the odds of the runs before, 4 of 15 rounds without a loss, four such rounds in a row come by chance in about 1 of 200 runs.
 That is reasoned, and it treats the rounds as independent.
 
-On kindnet the three tests have not run with the remedy.
+On kindnet the three tests ran in [the gate of the two remedies](#the-gate-of-the-two-remedies), with both remedies, and no call to acme failed there either.
 
 ## Finding 2: a call fails right after the calls have settled
 
@@ -1143,6 +1144,7 @@ The [spec](../specs/2026-12-09-cloud-dialin-design.md#services) describes both a
 Two tests pin the two causes (C106).
 `TestRestartingPodKeepsItsTunnelsBeforeReady` restarts a pod with one remote cut off and changes an unrelated UDP Service while the pod is not Ready.
 `TestRestartRecoveryOfTheOnlyPod` restarts the only pod of a gateway twice, with the bounds of `TestRestartRecovery`: the remote's datagram within 16 s and the tunnel within 18 s.
+Both ran again with both remedies and on both CNIs in [the gate of the two remedies](#the-gate-of-the-two-remedies).
 
 **The pod that is not Ready.**
 "By `wg0`" counts the answered calls that went through the restarted pod, the other calls went to the site's second server.
@@ -1228,7 +1230,8 @@ Then the controller started.
 
 The rehearsal does not show a rollout after the selector went, in which each new pod takes its node's endpoint out of the control plane's slice.
 No remote was connected.
-It has no counter-check: that the control plane mirrors the object without the label is read and was not run.
+It has no counter-check without the label.
+The gate of the two remedies ran what it lacks: see [The upgrade from the released 0.1.0](#the-upgrade-from-the-released-010) and [The mirrored slice, without the product](#the-mirrored-slice-without-the-product).
 It had an `Endpoints` object from the start; a Service without the label and without an object ran against the test API server only, where no control plane writes one.
 
 While the controller waits for the label, it logs one line per reconcile, about one per second, and the deprecation warning once per read.
@@ -1236,8 +1239,398 @@ The gateway's `Ready` condition stays as it was.
 `status.observedGeneration` follows the gateway's generation, although the DaemonSet has not followed yet.
 In a cluster where nothing copies the label, the wait does not end, and only the log shows it: see the [carry-over](../plans/p4c-carryover-for-later.md#open-points-of-the-two-remedies).
 
-The upgrade from the released v0.1.0 itself, from its chart and with calls running, has not run yet (C108).
+The upgrade from the released v0.1.0 itself, from its chart and with calls running, ran in the gate of the two remedies (C108): see [The upgrade from the released 0.1.0](#the-upgrade-from-the-released-010).
 
+## The gate of the two remedies
+
+The gate of the [plan of the two remedies](../plans/2027-01-01-p4c-remedies.md) ran on 2027-01-02 on the commit "docs: the pages and the records after the whole-range check".
+The one commit after it changes files under `docs/design/` only.
+It ran on one machine, with one kind cluster at a time and `kindest/node:v1.36.1`.
+Every e2e target, every measurement and the upgrade ran once, and none was repeated.
+
+| Gate | CNI | Result | Time of `go test` | Wall time |
+|---|---|---|---|---|
+| `make test` | | pass | | 218 s |
+| `make test` again, without Go's cache of test results | | pass | | 264 s |
+| `make lint` | | pass, 0 issues | | 1 s |
+| `make lint-e2e` | | pass, 0 issues | | 1 s |
+| `make docs` | | pass, no warning | | under 1 s |
+| `make docs-lint` | | pass, no finding | | 2 s |
+| `make test-slow` | | pass | | 153 s |
+| `make e2e-cluster` | kindnet | pass | | 105 s |
+| `make test-e2e` | kindnet | pass, 21 of 21 | 2276.129 s | 2438 s |
+| `make test-measure`, `TestMeasureRollout` and `TestMeasureReturningNode`, 4 rounds each | kindnet | pass, 2 of 2, every round with its line | 1215.050 s | 1233 s |
+| `make e2e-cluster` for the upgrade and the mirror | kindnet | pass | | 77 s |
+| The upgrade from 0.1.0, by hand | kindnet | no failed call, see [The upgrade from the released 0.1.0](#the-upgrade-from-the-released-010) | | |
+| The mirrored slice, by hand | kindnet | as read, see [The mirrored slice, without the product](#the-mirrored-slice-without-the-product) | | |
+| `make e2e-cluster` | Cilium | pass, datapath verified | | 286 s |
+| `make test-e2e` | Cilium | pass, 21 of 21 | 2280.623 s | 2324 s |
+| `make test-measure`, `TestMeasureRollout`, 4 rounds | Cilium | pass, every round with its line | 326.280 s | 343 s |
+| `make docs` and `make docs-lint`, on the tree with this section | | pass, no warning, no finding | | |
+
+The first `make test` took the results of 27 of its 28 packages from Go's cache.
+So it ran again with `GOFLAGS=-count=1`, and every package ran.
+
+The verdict and the duration of every test, from the `--- PASS` and `--- FAIL` lines of the logs:
+
+| Test | Target | kindnet | Cilium |
+|---|---|---|---|
+| `TestChangingOneSiteKeepsAnother` | `make test-e2e` | pass, 44.63 s | pass, 44.02 s |
+| `TestCallersOutsideAllowedFromAreRefused` | `make test-e2e` | pass, 46.59 s | pass, 46.55 s |
+| `TestSiteStatusShowsTheTunnels` | `make test-e2e` | pass, 39.10 s | pass, 39.75 s |
+| `TestServiceReachesSite` | `make test-e2e` | pass, 37.47 s | pass, 35.21 s |
+| `TestLargeDownload` | `make test-e2e` | pass, 34.52 s | pass, 37.39 s |
+| `TestIsolation` | `make test-e2e` | pass, 44.41 s | pass, 43.12 s |
+| `TestDrainKeepsCallsWorking` | `make test-e2e` | pass, 68.16 s | pass, 69.46 s |
+| `TestNodeOutageStopsCalls` | `make test-e2e` | pass, 60.77 s | pass, 63.30 s |
+| `TestTwoInterfacesSurviveAZone` | `make test-e2e` | pass, 73.73 s | pass, 73.42 s |
+| `TestCrosswiseHostsSurviveAZoneAndAHost` | `make test-e2e` | pass, 70.02 s | pass, 70.31 s |
+| `TestRestartRecoveryOfTheOnlyPod` | `make test-e2e` | pass, 74.33 s | pass, 72.07 s |
+| `TestRestartingPodKeepsItsTunnelsBeforeReady` | `make test-e2e` | pass, 127.80 s | pass, 128.32 s |
+| `TestRestartRecovery` | `make test-e2e` | pass, 328.02 s | pass, 324.32 s |
+| `TestRestartWithoutTakeover` | `make test-e2e` | pass, 356.60 s | pass, 356.43 s |
+| `TestRolloutLosesNoCall` | `make test-e2e` | pass, 122.65 s | pass, 127.49 s |
+| `TestRolloutWaitsForADownNode` | `make test-e2e` | pass, 188.59 s | pass, 206.41 s |
+| `TestRolloutOfTheControllerLosesNoCall` | `make test-e2e` | pass, 96.23 s | pass, 98.56 s |
+| `TestRolloutHandsOverBetweenASitesServers` | `make test-e2e` | pass, 245.41 s | pass, 240.40 s |
+| `TestContainerRestartInPlace` | `make test-e2e` | pass, 64.15 s | pass, 49.38 s |
+| `TestTwoSlicesForOnePod` | `make test-e2e` | pass, 86.91 s | pass, 89.10 s |
+| `TestZoneOutageKeepsRedundantSites` | `make test-e2e` | pass, 66.03 s | pass, 65.58 s |
+| `TestMeasureRollout` | `make test-measure` | pass, 329.15 s | pass, 326.27 s |
+| `TestMeasureReturningNode` | `make test-measure` | pass, 885.88 s | not asked for |
+
+Every test passed on both CNIs.
+Of `make test-measure` the gate asked for the rollouts on both CNIs and for the returning node on kindnet.
+
+### The rollouts with both remedies
+
+The lines of the two rollout tests, of the forced hand-overs and of `TestMeasureRollout`, verbatim.
+
+kindnet:
+
+```text
+measure: rollout test=TestRolloutLosesNoCall order=w4,w1,w2,w3 adjacent=false pod_ready_to_delete_ms=6688 pod_ready_to_endpoint_ms=-363 api_gap_ms=0 gap_at=- overlap_ms=7069 node_empty_ms=- failed=0
+measure: rollout test=TestRolloutWaitsForADownNode order=w4,w1,w2,w3 adjacent=false pod_ready_to_delete_ms=6694 pod_ready_to_endpoint_ms=-1337 api_gap_ms=0 gap_at=- overlap_ms=8051 node_empty_ms=- failed=0
+measure: calls acme80: 1811 ok, 0 failed
+measure: calls acme81: 6926 ok, 0 failed
+measure: handover round=1 wait=pod-ready delay_ms=0 order=w1,w3 adjacent=true pod_ready_to_delete_ms=36 pod_ready_to_endpoint_ms=-1120 api_gap_ms=0 gap_at=- overlap_ms=1172 node_empty_ms=- failed_80=0 failed_81=0 errors=-
+measure: handover round=2 wait=pod-ready delay_ms=0 order=w3,w1 adjacent=true pod_ready_to_delete_ms=19 pod_ready_to_endpoint_ms=-1557 api_gap_ms=0 gap_at=- overlap_ms=1592 node_empty_ms=- failed_80=0 failed_81=0 errors=-
+measure: handover round=3 wait=pod-ready delay_ms=0 order=w1,w3 adjacent=true pod_ready_to_delete_ms=31 pod_ready_to_endpoint_ms=-1841 api_gap_ms=0 gap_at=- overlap_ms=1889 node_empty_ms=- failed_80=0 failed_81=0 errors=-
+measure: handover round=4 wait=pod-ready delay_ms=0 order=w3,w1 adjacent=true pod_ready_to_delete_ms=13 pod_ready_to_endpoint_ms=-1527 api_gap_ms=0 gap_at=- overlap_ms=1555 node_empty_ms=- failed_80=0 failed_81=0 errors=-
+measure: handovers=4 wait=pod-ready delay=0s acme80_ok=1811 acme80_failed=0 acme81_ok=6926 acme81_failed=0
+measure: calls acme80: 2659 ok, 0 failed
+measure: calls acme81: 10058 ok, 0 failed
+measure: rollout round=1 min_ready=- order=w3,w1,w4,w2 adjacent=true pod_ready_to_delete_ms=12 pod_ready_to_endpoint_ms=-1907 api_gap_ms=0 gap_at=- overlap_ms=1955 node_empty_ms=0..0 failed_80=0 failed_81=0 errors=-
+measure: rollout round=2 min_ready=- order=w1,w3,w4,w2 adjacent=true pod_ready_to_delete_ms=14 pod_ready_to_endpoint_ms=-852 api_gap_ms=0 gap_at=- overlap_ms=900 node_empty_ms=0..0 failed_80=0 failed_81=0 errors=-
+measure: rollout round=3 min_ready=- order=w1,w3,w4,w2 adjacent=true pod_ready_to_delete_ms=12 pod_ready_to_endpoint_ms=-1871 api_gap_ms=0 gap_at=- overlap_ms=1917 node_empty_ms=0..0 failed_80=0 failed_81=0 errors=-
+measure: rollout round=4 min_ready=- order=w1,w3,w4,w2 adjacent=true pod_ready_to_delete_ms=22 pod_ready_to_endpoint_ms=-2006 api_gap_ms=0 gap_at=- overlap_ms=2054 node_empty_ms=0..0 failed_80=0 failed_81=0 errors=-
+measure: node samples=8403 failed=0 longest_ms=63
+measure: rollouts=4 min_ready=- acme80_ok=2659 acme80_failed=0 acme81_ok=10058 acme81_failed=0
+```
+
+Cilium:
+
+```text
+measure: rollout test=TestRolloutLosesNoCall order=w3,w4,w2,w1 adjacent=false pod_ready_to_delete_ms=22519 pod_ready_to_endpoint_ms=-1533 api_gap_ms=0 gap_at=- overlap_ms=24079 node_empty_ms=- failed=0
+measure: rollout test=TestRolloutWaitsForADownNode order=w4,w2,w3,w1 adjacent=true pod_ready_to_delete_ms=8 pod_ready_to_endpoint_ms=-1450 api_gap_ms=0 gap_at=- overlap_ms=1480 node_empty_ms=- failed=0
+measure: calls acme80: 1769 ok, 0 failed
+measure: calls acme81: 6653 ok, 0 failed
+measure: handover round=1 wait=pod-ready delay_ms=0 order=w1,w3 adjacent=true pod_ready_to_delete_ms=29 pod_ready_to_endpoint_ms=-1109 api_gap_ms=0 gap_at=- overlap_ms=1158 node_empty_ms=- failed_80=0 failed_81=0 errors=-
+measure: handover round=2 wait=pod-ready delay_ms=0 order=w3,w1 adjacent=true pod_ready_to_delete_ms=30 pod_ready_to_endpoint_ms=-1097 api_gap_ms=0 gap_at=- overlap_ms=1155 node_empty_ms=- failed_80=0 failed_81=0 errors=-
+measure: handover round=3 wait=pod-ready delay_ms=0 order=w1,w3 adjacent=true pod_ready_to_delete_ms=24 pod_ready_to_endpoint_ms=-1854 api_gap_ms=0 gap_at=- overlap_ms=1909 node_empty_ms=- failed_80=0 failed_81=0 errors=-
+measure: handover round=4 wait=pod-ready delay_ms=0 order=w3,w1 adjacent=true pod_ready_to_delete_ms=10 pod_ready_to_endpoint_ms=-223 api_gap_ms=0 gap_at=- overlap_ms=250 node_empty_ms=- failed_80=0 failed_81=0 errors=-
+measure: handovers=4 wait=pod-ready delay=0s acme80_ok=1769 acme80_failed=0 acme81_ok=6653 acme81_failed=0
+measure: calls acme80: 2628 ok, 0 failed
+measure: calls acme81: 9813 ok, 0 failed
+measure: rollout round=1 min_ready=- order=w3,w4,w1,w2 adjacent=false pod_ready_to_delete_ms=16568 pod_ready_to_endpoint_ms=-874 api_gap_ms=0 gap_at=- overlap_ms=17464 node_empty_ms=0..0 failed_80=0 failed_81=0 errors=-
+measure: rollout round=2 min_ready=- order=w4,w1,w2,w3 adjacent=false pod_ready_to_delete_ms=8191 pod_ready_to_endpoint_ms=-1148 api_gap_ms=0 gap_at=- overlap_ms=9357 node_empty_ms=0..0 failed_80=0 failed_81=0 errors=-
+measure: rollout round=3 min_ready=- order=w1,w3,w2,w4 adjacent=true pod_ready_to_delete_ms=6 pod_ready_to_endpoint_ms=-1981 api_gap_ms=0 gap_at=- overlap_ms=2006 node_empty_ms=0..0 failed_80=0 failed_81=0 errors=-
+measure: rollout round=4 min_ready=- order=w1,w3,w4,w2 adjacent=true pod_ready_to_delete_ms=11 pod_ready_to_endpoint_ms=-1028 api_gap_ms=0 gap_at=- overlap_ms=1060 node_empty_ms=0..0 failed_80=0 failed_81=0 errors=-
+measure: node samples=3520 failed=0 longest_ms=144
+measure: rollouts=4 min_ready=- acme80_ok=2628 acme80_failed=0 acme81_ok=9813 acme81_failed=0
+```
+
+**No call to acme failed, in any of them.**
+`TestRolloutOfTheControllerLosesNoCall` lost none of its 559 calls on kindnet and none of its 569 on Cilium either.
+
+| | kindnet | Cilium |
+|---|---|---|
+| Hand-overs between acme's two servers that were adjacent | 8: the 4 forced ones and the 4 of `TestMeasureRollout` | 7: the 4 forced ones, 2 of the 4 of `TestMeasureRollout`, and the one of `TestRolloutWaitsForADownNode` |
+| API gap in them | none | none |
+| Overlap of acme's two endpoints in them | 900 to 2054 ms | 250 to 2006 ms |
+| Acme's new endpoint ready before its pod, in all hand-overs | 363 to 2006 ms | 223 to 1981 ms |
+| Calls to acme, in the two rollout tests | 808 and 1455 | 839 and 1598 |
+| Calls to acme on port 80 and port 81, in the forced hand-overs | 1811 and 6926 | 1769 and 6653 |
+| Calls to acme on port 80 and port 81, in `TestMeasureRollout` | 2659 and 10058 | 2628 and 9813 |
+
+Before the remedy, 11 of 15 forced hand-overs on Cilium lost calls: see [The remedy](#the-remedy).
+The caller's node, which `TestMeasureRollout` reads, held a backend of acme in every sample.
+
+### The returning node with both remedies
+
+`TestMeasureReturningNode` ran four rounds on kindnet.
+Its lines, verbatim:
+
+```text
+measure: calls acme: 7562 ok, 0 failed
+measure: calls other: 2937 ok, 413 failed
+measure: calls pair-w1: 7031 ok, 31 failed
+measure: calls pair-w2: 7056 ok, 26 failed
+measure: calls pair-w3: 6938 ok, 34 failed
+measure: returning-next round=1 next=worker-2 next_after_ms=5248
+measure: returning round=1 site=acme servers=worker-1,worker-3 both_down_ms=0 api_gap_ms=0 node_empty_ms=0..0 failed_pause=0 failed_return=0 calls=1556
+measure: returning round=1 site=other servers=worker-4 both_down_ms=17072 api_gap_ms=15106 node_empty_ms=15929..15963 failed_pause=93 failed_return=11 calls=501
+measure: returning round=1 site=pair-w1 servers=worker-4,worker-1 both_down_ms=0 api_gap_ms=0 node_empty_ms=0..0 failed_pause=5 failed_return=0 calls=1464
+measure: returning round=1 site=pair-w2 servers=worker-4,worker-2 both_down_ms=11823 api_gap_ms=9844 node_empty_ms=9752..9823 failed_pause=5 failed_return=6 calls=1377
+measure: returning round=1 site=pair-w3 servers=worker-4,worker-3 both_down_ms=0 api_gap_ms=0 node_empty_ms=0..0 failed_pause=5 failed_return=0 calls=1459
+measure: returning-next round=2 next=worker-3 next_after_ms=6270
+measure: returning round=2 site=acme servers=worker-1,worker-3 both_down_ms=0 api_gap_ms=0 node_empty_ms=0..0 failed_pause=0 failed_return=0 calls=1577
+measure: returning round=2 site=other servers=worker-4 both_down_ms=23057 api_gap_ms=20890 node_empty_ms=20786..20895 failed_pause=87 failed_return=16 calls=518
+measure: returning round=2 site=pair-w1 servers=worker-4,worker-1 both_down_ms=0 api_gap_ms=0 node_empty_ms=0..0 failed_pause=4 failed_return=0 calls=1490
+measure: returning round=2 site=pair-w2 servers=worker-4,worker-2 both_down_ms=0 api_gap_ms=0 node_empty_ms=0..0 failed_pause=5 failed_return=0 calls=1481
+measure: returning round=2 site=pair-w3 servers=worker-4,worker-3 both_down_ms=15995 api_gap_ms=10661 node_empty_ms=9828..9928 failed_pause=5 failed_return=6 calls=1391
+measure: returning-next round=3 next=worker-3 next_after_ms=21045
+measure: returning round=3 site=acme servers=worker-1,worker-3 both_down_ms=0 api_gap_ms=0 node_empty_ms=0..0 failed_pause=0 failed_return=0 calls=2767
+measure: returning round=3 site=other servers=worker-4 both_down_ms=21032 api_gap_ms=15247 node_empty_ms=15274..15323 failed_pause=89 failed_return=13 calls=1746
+measure: returning round=3 site=pair-w1 servers=worker-4,worker-1 both_down_ms=0 api_gap_ms=16154 node_empty_ms=15296..15389 failed_pause=4 failed_return=13 calls=2546
+measure: returning round=3 site=pair-w2 servers=worker-4,worker-2 both_down_ms=0 api_gap_ms=0 node_empty_ms=0..0 failed_pause=5 failed_return=0 calls=2660
+measure: returning round=3 site=pair-w3 servers=worker-4,worker-3 both_down_ms=0 api_gap_ms=0 node_empty_ms=0..0 failed_pause=4 failed_return=0 calls=2680
+measure: returning-next round=4 next=worker-3 next_after_ms=6306
+measure: returning round=4 site=acme servers=worker-1,worker-3 both_down_ms=0 api_gap_ms=0 node_empty_ms=0..0 failed_pause=0 failed_return=0 calls=1612
+measure: returning round=4 site=other servers=worker-4 both_down_ms=24050 api_gap_ms=16365 node_empty_ms=16289..16389 failed_pause=92 failed_return=12 calls=535
+measure: returning round=4 site=pair-w1 servers=worker-4,worker-1 both_down_ms=0 api_gap_ms=0 node_empty_ms=0..0 failed_pause=5 failed_return=0 calls=1510
+measure: returning round=4 site=pair-w2 servers=worker-4,worker-2 both_down_ms=0 api_gap_ms=0 node_empty_ms=0..0 failed_pause=5 failed_return=0 calls=1511
+measure: returning round=4 site=pair-w3 servers=worker-4,worker-3 both_down_ms=14747 api_gap_ms=14077 node_empty_ms=13992..14090 failed_pause=5 failed_return=9 calls=1387
+measure: node samples=23673 failed=0 longest_ms=77
+measure: other: 104 failed calls from 07:37:30.741 to 07:39:38.060 (127319 ms), by error map[wget: can't connect to remote host (10.96.122.243): Connection refused:96 wget: download timed out:8]
+measure: other: 87 failed calls from 07:40:21.870 to 07:42:06.807 (104938 ms), by error map[wget: can't connect to remote host (10.96.122.243): Connection refused:83 wget: download timed out:4]
+measure: other: 16 failed calls from 07:42:08.962 to 07:42:29.208 (20246 ms), by error map[wget: can't connect to remote host (10.96.122.243): Connection refused:14 wget: download timed out:2]
+measure: other: 102 failed calls from 07:43:15.113 to 07:45:17.272 (122159 ms), by error map[wget: can't connect to remote host (10.96.122.243): Connection refused:97 wget: download timed out:5]
+measure: other: 104 failed calls from 07:48:21.298 to 07:50:29.265 (127967 ms), by error map[wget: can't connect to remote host (10.96.122.243): Connection refused:97 wget: download timed out:7]
+measure: pair-w1: 5 failed calls from 07:37:30.852 to 07:37:41.593 (10741 ms), by error map[wget: download timed out:5]
+measure: pair-w1: 4 failed calls from 07:40:21.972 to 07:40:32.417 (10445 ms), by error map[wget: download timed out:4]
+measure: pair-w1: 4 failed calls from 07:43:15.048 to 07:43:25.371 (10323 ms), by error map[wget: download timed out:4]
+measure: pair-w1: 13 failed calls from 07:45:55.065 to 07:46:09.943 (14878 ms), by error map[wget: can't connect to remote host (10.96.38.29): Connection refused:13]
+measure: pair-w1: 5 failed calls from 07:48:21.588 to 07:48:33.243 (11656 ms), by error map[wget: download timed out:5]
+measure: pair-w2: 5 failed calls from 07:37:30.853 to 07:37:41.487 (10635 ms), by error map[wget: download timed out:5]
+measure: pair-w2: 6 failed calls from 07:39:27.915 to 07:39:36.600 (8685 ms), by error map[wget: can't connect to remote host (10.96.100.103): Connection refused:4 wget: download timed out:2]
+measure: pair-w2: 5 failed calls from 07:40:21.918 to 07:40:33.416 (11499 ms), by error map[wget: download timed out:5]
+measure: pair-w2: 5 failed calls from 07:43:15.268 to 07:43:26.919 (11651 ms), by error map[wget: download timed out:5]
+measure: pair-w2: 5 failed calls from 07:48:21.298 to 07:48:32.968 (11670 ms), by error map[wget: download timed out:5]
+measure: pair-w3: 5 failed calls from 07:37:30.740 to 07:37:41.379 (10639 ms), by error map[wget: download timed out:5]
+measure: pair-w3: 5 failed calls from 07:40:21.918 to 07:40:33.094 (11176 ms), by error map[wget: download timed out:5]
+measure: pair-w3: 6 failed calls from 07:42:14.193 to 07:42:23.827 (9634 ms), by error map[wget: can't connect to remote host (10.96.181.67): Connection refused:3 wget: download timed out:3]
+measure: pair-w3: 4 failed calls from 07:43:15.052 to 07:43:24.853 (9802 ms), by error map[wget: download timed out:4]
+measure: pair-w3: 5 failed calls from 07:48:21.602 to 07:48:33.460 (11858 ms), by error map[wget: download timed out:5]
+measure: pair-w3: 9 failed calls from 07:50:19.611 to 07:50:32.663 (13052 ms), by error map[wget: can't connect to remote host (10.96.181.67): Connection refused:6 wget: download timed out:3]
+```
+
+**No call through the returned pod failed.**
+The connection tracking of the caller's node names the pod of every connect.
+After the return, 1104, 1254, 3421 and 1188 calls of the four sites on worker-4 went to its new pod in the four rounds, and every one of them was answered.
+The 27 other connects to it lie in calls that were answered as well, or in no call of the loops.
+None of the new pod's endpoints turned ready and then not ready, and its log has no `dial failed`.
+In December 2026 calls through the returned pod timed out in 6 of 11 rounds on kindnet, and in 3 of the 4 rounds of the investigation: see [The rounds that fit it](#the-rounds-that-fit-it).
+By the odds of these 15 rounds, 6 without the loss, four such rounds in a row come by chance in about 1 of 40 runs.
+That is reasoned, and it treats the rounds as independent.
+`TestRestartingPodKeepsItsTunnelsBeforeReady` is the test that forces the cause.
+
+What is left is what the maintainer deferred:
+
+- **The early take.**
+  The DaemonSet took the next node 5.2, 6.3 and 6.3 s after the return in rounds 1, 2 and 4, before the returned node had a new pod, and waited in round 3.
+  The site with its other server on that next node had no ready endpoint for 9.8, 10.7 and 14.1 s and lost 6, 6 and 9 calls.
+- **The Ready pod whose peer is not back.**
+  In round 3 the new pod's takeover had 3 of 4 peers back when its window of time ended, and the pod turned Ready without pair-w1's peer.
+  The rollout then took worker-1, the other server of pair-w1, and the site had no ready endpoint for 16.2 s and lost 13 calls.
+  The peer's endpoint on the new pod was ready 191 s after the return.
+  This is one more of [the cases of loss 3](#the-cases-of-loss-3).
+  Whether the peer's stored port was rewritten is not on record: the pod's log names no port.
+
+Acme, with no server on worker-4, lost none of its 7562 calls.
+Every peer answered 60.0, 68.0, 199.1 and 66.0 s after the return.
+
+### The pod that is not Ready, and the only pod, on both CNIs
+
+`TestRestartingPodKeepsItsTunnelsBeforeReady` restarts a pod with one remote cut off, and changes an unrelated UDP Service while the pod is not Ready and has 3 of 4 peers back.
+"By `wg0`" counts the answered calls that went through the restarted pod.
+
+| CNI | Round | Change after the delete | Site | Answered | By `wg0` | Failed | Stored port before | Stored port after |
+|---|---|---|---|---|---|---|---|---|
+| kindnet | 1 | 16.5 s | pair-w1 | 193 | 107 | 0 | 39699 | 39699 |
+| | | | pair-w2 | 195 | 98 | 0 | 55796 | 55796 |
+| | | | pair-w3 | 196 | 88 | 0 | 44792 | 44792 |
+| | 2 | 16.5 s | pair-w1 | 193 | 92 | 0 | 39699 | 39699 |
+| | | | pair-w2 | 194 | 95 | 0 | 55796 | 55796 |
+| | | | pair-w3 | 195 | 110 | 0 | 44792 | 44792 |
+| Cilium | 1 | 18.0 s | pair-w1 | 192 | 91 | 0 | 44194 | 44194 |
+| | | | pair-w2 | 194 | 93 | 0 | 38328 | 38328 |
+| | | | pair-w3 | 194 | 93 | 0 | 54617 | 54617 |
+| | 2 | 14.9 s | pair-w1 | 191 | 112 | 0 | 44194 | 44194 |
+| | | | pair-w2 | 194 | 88 | 0 | 38328 | 38328 |
+| | | | pair-w3 | 194 | 95 | 0 | 54617 | 54617 |
+
+`TestRestartRecoveryOfTheOnlyPod` restarts the only pod of a gateway twice, and `TestRestartRecovery` restarts one of four pods three times.
+Both have the bounds of 16 s for the remote's datagram and 18 s for the tunnel.
+Times are in seconds from the takeover's start.
+
+| Test | CNI | Restart 1: datagram, tunnel | Restart 2: datagram, tunnel | Restart 3: datagram, tunnel |
+|---|---|---|---|---|
+| `TestRestartRecoveryOfTheOnlyPod` | kindnet | 7.6, 7.7 | 9.1, 9.2 | |
+| `TestRestartRecoveryOfTheOnlyPod` | Cilium | 8.8, 8.9 | 7.8, 7.9 | |
+| `TestRestartRecovery` | kindnet | 9.1, 9.2 | 8.7, 8.8 | 8.7, 8.8 |
+| `TestRestartRecovery` | Cilium | 9.3, 9.4 | 5.7, 5.8 | 7.6, 7.7 |
+
+### The container restart in this gate
+
+`TestContainerRestartInPlace` passed on both CNIs, with its requirement that the restart leaves the node's slice of the UDP Service as it was.
+
+| | kindnet | Cilium |
+|---|---|---|
+| The slice's UID before the kill and when the new start was ready | f9629897-46fd-43bc-a289-ee9f6163c8cd, both times | 0d9027d2-8cce-4017-ba73-33826d2a47a9, both times |
+| Its resource version | 16739, both times | 18742, both times |
+| The site's new slice ready, after the kill | 16.6 s | 12.0 s |
+| A call at remote A, after the kill | 26.8 s | 19.1 s |
+| The new start ready, after the kill | 27.0 s | 19.4 s |
+| Failed calls, without a bound | 6 of 255, within about 1 s | 6 of 182, within about 1 s |
+
+The failed calls have no established cause, as before: see point 18 of [What is not determined](#what-is-not-determined).
+
+### The windows of the failover helper in this gate
+
+The time from the slice's change until the caller's node held none of the gone pods, per use of the helper in `make test-e2e`, verbatim:
+
+```text
+kindnet
+measure: window test=TestNodeOutageStopsCalls phase=outage site=acme gone=worker-1 ms=-33..5
+measure: window test=TestTwoInterfacesSurviveAZone phase=zone-outage site=dual gone=worker-3 ms=939..989
+measure: window test=TestCrosswiseHostsSurviveAZoneAndAHost phase=zone-outage site=crosswise gone=worker-3 ms=970..1011
+measure: window test=TestCrosswiseHostsSurviveAZoneAndAHost phase=zone-outage site=crosswise gone=worker-4 ms=51..81
+measure: window test=TestCrosswiseHostsSurviveAZoneAndAHost phase=host-kill site=crosswise gone=worker-1 ms=-34..2
+measure: window test=TestZoneOutageKeepsRedundantSites phase=zone-outage site=acme gone=worker-3 ms=-40..-2
+
+Cilium
+measure: window test=TestNodeOutageStopsCalls phase=outage site=acme gone=worker-1 ms=178..267
+measure: window test=TestTwoInterfacesSurviveAZone phase=zone-outage site=dual gone=worker-3 ms=352..454
+measure: window test=TestCrosswiseHostsSurviveAZoneAndAHost phase=zone-outage site=crosswise gone=worker-3 ms=390..470
+measure: window test=TestCrosswiseHostsSurviveAZoneAndAHost phase=zone-outage site=crosswise gone=worker-4 ms=390..470
+measure: window test=TestCrosswiseHostsSurviveAZoneAndAHost phase=host-kill site=crosswise gone=worker-1 ms=-27..58
+measure: window test=TestZoneOutageKeepsRedundantSites phase=zone-outage site=acme gone=worker-3 ms=83..173
+```
+
+The slice step ended 8.4 to 10.0 s after the fault on kindnet and 8.9 to 10.5 s on Cilium, of its 15 s.
+The node step ended 0.0 to 1.0 s after the last slice's change on kindnet and 0.1 to 0.5 s on Cilium, of its 3 s.
+The calls settled 0.2 to 1.2 s and 0.3 to 0.8 s after it, of their 5 s, and no settle call missed.
+
+### The upgrade from the released 0.1.0
+
+The upgrade ran once, by hand, in a fresh kindnet cluster, as the page [Install cloud-dialin](../../sources/how-to/install.md) describes it (C108).
+
+**The setup.**
+Chart 0.1.0 came from `oci://ghcr.io/bluedynamics/charts/cloud-dialin`, with the images of that release and the default values, so the controller had two replicas.
+One gateway ran on two nodes, worker-1 and worker-3, behind a NodePort.
+One site had two peers, one remote container behind a NAT for each of the two nodes.
+A pod on a third node called the site through its Service, every 100 ms on port 80 and every 20 ms on port 81.
+Both gateway pods were Ready before the upgrade.
+
+The new version is not released.
+Its chart was packaged from the tree with `helm package --version 0.1.1-gate.1 --app-version 0.1.1-gate.1`, as the release workflow does it, and its images were built from the tree and loaded into the nodes.
+That stands in for the page's `helm pull` and for the registry address in its `helm upgrade`.
+Every other command ran as the page prints it, and each of them worked.
+
+Watches on the objects and a sample of all of them every 100 ms give the numbers, with the logs of the controllers and of the gateway pods.
+Times are local:
+
+| Time | What |
+|---|---|
+| 07:54:57.06 | `helm upgrade` starts, right after the apply of the two resource definitions; it returns after 0.7 s |
+| 07:55:09.10 | the old leader has ended |
+| 07:55:19.99 | `kubectl rollout status` of the controller returns, 22.3 s after its start |
+| 07:55:25.67 | a new controller holds the lease |
+| 07:55:25.895 | the first step: the Service has the label and keeps its selector and `publishNotReadyAddresses` |
+| 07:55:25.896 | the controller logs that the Service keeps its selector, and again at 07:55:25.905 |
+| 07:55:25.904 | the control plane has copied the label to the `Endpoints` object |
+| 07:55:26.921 | the second step: the Service has neither selector nor `publishNotReadyAddresses` |
+| 07:55:26.929 | the DaemonSet has the new image, and 12 ms later the pod on worker-1 is deleted |
+| 07:55:32.090 | the old pod on worker-1 has ended |
+| 07:55:32.842 | its new pod has taken worker-1's endpoint out of the control plane's slice |
+| 07:55:32.852 | the new pod has written the slice `main-wireguard.<node>` |
+| 07:55:42.899 | the new pod on worker-1 is Ready, and 10 ms later the pod on worker-3 is deleted |
+| 07:55:48.095 | the old pod on worker-3 has ended |
+| 07:55:48.929 | its new pod has deleted the control plane's slice, which had no other endpoint left |
+| 07:55:48.947 | the new pod has written its own slice |
+| 07:55:56.875 | the new pod on worker-3 is Ready |
+
+What the gate asked of it:
+
+| Question | Answer |
+|---|---|
+| Failed calls | 0 of 2225 on port 80 and 0 of 8709 on port 81, over 4 minutes; the longest time between two answers was 154 ms |
+| Time without an endpoint of the UDP Service, per node | 10 ms on worker-1 and 18 ms on worker-3, from the watch; none of the 2382 samples shows it |
+| Did a pod carry tunnels in that time | no: the old pod had let go of its peer, and had ended 0.75 and 0.83 s before; the new pod had heard no peer yet |
+| An address in two slices | in no sample |
+| A slice by `endpointslicemirroring-controller.k8s.io` | in no sample and in no event of the watch |
+| The labels of the `Endpoints` object | without `endpointslice.kubernetes.io/skip-mirror` before the upgrade, with it 9 ms after the Service |
+| The controller's wait (C110) | 1.0 s between the two steps, two lines in the log |
+| The read of `Endpoints` | never refused; the role and the Deployment changed in one upgrade, and no controller logged an error after it |
+| The control plane's slice | it kept both addresses when the selector went (K48), lost each at its node's new pod, and was gone with the second |
+| The leftover at the end | none: one slice per node |
+| The `Endpoints` object at the end | there, with the label and the addresses of the two old pods |
+
+The `Endpoints` object was then deleted by hand, as the page offers it.
+It did not come back, and the two slices kept their resource versions until the last sample, 97 s later.
+
+Each peer was back at its new pod by the takeover, 7.4 and 5.7 s after that pod's start.
+Its stored port was the same before and after.
+The calls went to the other server meanwhile.
+
+**The page's statements that nobody had measured:**
+
+- "If it still prints a selector after a minute": the Service had its selector for 30 s after the start of `helm upgrade` and for 7 s after the controller's rollout status had returned.
+  16.6 s of the 30 passed between the end of the old leader and the new holder of the lease.
+  So a reader who runs the page's command right after the command before it sees the selector, as this run did, and its minute covers the wait.
+- "More than a minute" for the message of the wait: here the message came twice, 9 ms apart, and the wait ended after 1.0 s.
+- The slice with another name "goes with the last gateway pod of version 0.1.0": yes, 42 ms after that pod had left the API.
+  The new pod on its node deletes it, not the control plane.
+
+The page tells its reader to check that every gateway pod is ready before `helm upgrade`, in the section after the one that prints the `helm upgrade`.
+A reader who works from top to bottom comes to it too late.
+See the [carry-over](../plans/p4c-carryover-for-later.md#open-points-of-the-two-remedies).
+
+The run has limits.
+It is one upgrade, on kindnet, with every node healthy and every pod Ready.
+No upgrade ran on Cilium, with a pod that is not Ready, or with a site whose only peer is on the node that is replaced.
+
+### The mirrored slice, without the product
+
+Fact K51 was read and not run.
+It ran in the same cluster, in a namespace of its own and without cloud-dialin: a Deployment with two pods and two Services with a selector and a UDP port.
+Each Service had an `Endpoints` object and a slice with both pods' addresses before the change.
+Both were sampled every 100 ms and watched for 32 s and more after the change.
+
+| Service | What was done | What the control plane did |
+|---|---|---|
+| without the label | the selector was removed | 9 ms later a second slice by `endpointslicemirroring-controller.k8s.io`, with both addresses and no zone, `ready=true` and no value for `serving`; both slices stayed, so every address was in two slices, in all 694 samples until the namespace was deleted |
+| with the label | the label was set on the Service, the control plane copied it to the `Endpoints` object 6 ms later, then the selector was removed | no mirrored slice in any sample; the control plane's own slice and the `Endpoints` object stayed as they were |
+
+So K51 and K48 hold as they were read.
+The two steps of C110 are needed: without the label, a UDP Service that loses its selector gets a second slice with every address of its old `Endpoints` object.
+The namespace was deleted after the run.
+
+### The failures of this gate
+
+There is nothing to sort: no test failed on either CNI, and no run was repeated.
+C99's exception for the returning node was not used.
+Calls that failed in the passing runs, and why they are no finding:
+
+- **`TestRolloutLosesNoCall`, site other:** 12 of 679 calls on kindnet and 145 of 843 on Cilium.
+  The site has one server, which the rollout replaces, and the test logs its calls without a bound.
+  The gate of December 2026 had 11 and 125.
+- **The crosswise and the zone outage tests:** 10 and 5 calls on each CNI, between the fault and the time when the calls had settled.
+- **`TestContainerRestartInPlace`:** 6 calls on each CNI, without an established cause, see [above](#the-container-restart-in-this-gate).
+- **`TestMeasureReturningNode`:** the failed calls of the pause, of site other with its only server on worker-4, and of the two losses that the maintainer deferred.
+
+After the gate no kind cluster, no remote container and no process of the gate was left.
 
 ## The three steps of a failover
 
@@ -1784,6 +2177,8 @@ The runs of this plan differ from them in these points, and the logs win.
     [The cases of loss 3](#the-cases-of-loss-3) lists them, with two more whose endpoint was only a short time behind its pod: one of 52 ms that cost no call, and round 1 of the gate on Cilium with 960 ms and 10 calls.
     A part of its timing on kindnet has an explanation since: the takeover of a pod waits up to 3 minutes for a peer whose stored port the node had rewritten, see [The rewritten port](#the-rewritten-port).
     Whether that port was wrong in the cases listed was not checked, and it says nothing about Cilium.
+    The gate of the two remedies had one more case, in round 3 of its returning node on kindnet.
+    So the remedies do not end this loss, and why that peer's takeover ran out of time is not on record.
 11. **The low windows under the 2 s buffer on Cilium.**
     Four of ten host-kill windows were below 160 ms, where K41 has 596 to 1934 ms.
     A change that arrives late in a buffer period that is already open would be applied sooner; that is a reading and was not tested.
@@ -1805,18 +2200,20 @@ The runs of this plan differ from them in these points, and the logs win.
     It was not looked into.
 18. **The failed calls of a container that restarts in place.**
     `TestContainerRestartInPlace` counted 11 of 168 and 7 of 224 failed calls on kindnet on 2027-01-02, where earlier runs on kindnet had 2 to 8: see [The tests before and after the remedy](#the-tests-before-and-after-the-remedy).
+    In the gate of the two remedies, later that day, it counted 6 of 255 on kindnet and 6 of 182 on Cilium.
     No cause is established.
 19. **What the mirroring of an `Endpoints` object does to the UDP Service** (K51).
-    That the control plane mirrors the object without the label is read and was not run.
+    The gate of the two remedies settled one half: without the label the control plane writes a second slice with every address of the object, see [The mirrored slice, without the product](#the-mirrored-slice-without-the-product).
+    What a data plane does with such a slice beside the pods' own was not run.
+    The label keeps the product from it (C110).
 20. **That a remote's flow survives a container restart in place** (K52).
     The test shows that the pod's slice of the UDP Service gets no write; no cluster test looks at the flows.
 21. **kube-proxy in its nftables and ipvs modes, and Kubernetes versions other than v1.36.1.**
     That the same code serves the three modes from v1.32.0 to v1.36.1 is read.
-22. **The remedies on both CNIs, and the whole e2e suite with them.**
-    The pods' own slice, with a UDP Service that has no selector, has never run on Cilium.
-    With it, `make test-restart` and `make test-slices` ran on kindnet; the data-plane, the controller and the zone tests have not run on either CNI, so the whole of `make test-e2e` has not run since it was built.
-    The forced hand-over and the two rollout tests have run on Cilium with the readiness remedy and not on kindnet.
-    The gate of the [plan of the two remedies](../plans/2027-01-01-p4c-remedies.md) runs `make test-e2e` on both CNIs.
+22. **The targets outside `make test-e2e` with the two remedies.**
+    The gate of the two remedies ran the whole of `make test-e2e` with them on both CNIs, see [The gate of the two remedies](#the-gate-of-the-two-remedies).
+    Of `make test-measure` it ran the rollouts on both CNIs and the returning node on kindnet.
+    `make test-stickiness` and `make test-controller-memory` have not run with the remedies, and the returning node has not run with them on Cilium.
 
 ## The gates
 
@@ -1941,6 +2338,9 @@ A case is a pair site with an API gap after the return, unless it is the site of
 | The gate | kindnet | 3 | pair-w3 | 1734 | 6 |
 | The gate | Cilium | 1 | pair-w1 | 960 | 10 |
 | The gate | Cilium | 2 | pair-w3 | 17023 | 164 |
+
+The table holds the rounds of December 2026.
+The gate of the two remedies adds one case: kindnet, round 3, pair-w1, with an `api_gap_ms` of 16154 and a `failed_return` of 13.
 
 Eleven of the twelve cases lost calls, and the one with a gap of 52 ms lost none.
 Two cases are the mechanism of finding 1 at the returned node: the probe of the site's peer had passed before the pod was Ready, and the endpoint was ready after the pod.

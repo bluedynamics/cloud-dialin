@@ -18,17 +18,18 @@ The results of both are in the [plan 4c findings](../milestones/2026-12-m4c-find
   The DaemonSet took the next node as soon as the last new pod was Ready, and a gateway pod was Ready before its endpoint for a site was.
   A pod now reports Ready after a slice sync with the first probe results of its sites (C96).
   Its test is `TestRolloutHandsOverBetweenASitesServers` in `make test-zones`, which forces the order of a rollout that lost calls.
-  It failed before the remedy and passes with it, on Cilium; on kindnet it has not run with the remedy.
-  The numbers are under [The remedy](../milestones/2026-12-m4c-findings.md#the-remedy).
+  It failed on Cilium before the remedy and passes with it on both CNIs.
+  The numbers are under [The remedy](../milestones/2026-12-m4c-findings.md#the-remedy) and under [The gate of the two remedies](../milestones/2026-12-m4c-findings.md#the-gate-of-the-two-remedies).
 - **On kindnet, calls through a returned pod timed out for 10 to 17 s.**
   kube-proxy deletes the UDP flows of an endpoint that does not serve, and the control plane said so of every gateway pod that was not Ready (K43 to K45).
   Each pod now writes its own slice of the gateway's UDP Service, which says that it serves (C100 to C105, C110 and C111).
   Its test is `TestRestartingPodKeepsItsTunnelsBeforeReady` in `make test-restart`.
-  It failed on kindnet before the remedy and passes with it; on Cilium it has not run with the remedy.
+  It failed on kindnet before the remedy and passes with it on both CNIs.
+  In the plan's gate no call through the returned pod failed in four rounds of `TestMeasureReturningNode` on kindnet.
   The numbers are under [The returned pod's timeouts on kindnet](../milestones/2026-12-m4c-findings.md#the-returned-pods-timeouts-on-kindnet).
 - **With kube-proxy, the only pod of a gateway took its tunnels back only when its takeover had run into its deadline** (K47).
   The same remedy solves it.
-  Its test is `TestRestartRecoveryOfTheOnlyPod` in `make test-restart`, which failed on kindnet before the remedy and passes with it; on Cilium it has not run with the remedy.
+  Its test is `TestRestartRecoveryOfTheOnlyPod` in `make test-restart`, which failed on kindnet before the remedy and passes with it on both CNIs.
 
 ## Findings of plan 4c
 
@@ -61,7 +62,7 @@ Findings 1 to 4 hold the state after the plan of the two remedies and after the 
    A Ready gateway pod does not mean that its peers are back.
    The spec's "Rollouts and outages" says that the next server waits in a rollout of healthy nodes, and not when a node returns during it (C109).
    `TestMeasureReturningNode` measures both losses and asserts the end state only.
-   Reasoned: the remedy of finding 1 leaves both losses as they are, because a pod waits for no result of a site whose peer it does not hold.
+   The remedies leave both losses as they are, because a pod waits for no result of a site whose peer it does not hold: four rounds on kindnet with both remedies showed the early take three times and the second loss once.
    To decide later: whether the operator guards against the two losses, and whether a test asserts on them.
 4. **The controller's memory at the capacity target exceeded half the limit of 128Mi.**
    One run of five peaked above 64 MiB: see [the controller's memory](../milestones/2026-12-m4c-e2e.md#the-controllers-memory).
@@ -127,18 +128,21 @@ The calls and the facts are those of the [plan of the two remedies](2027-01-01-p
   The test that would pin it: read the node's connection tracking for the remotes' flows before the kill and when the new start is ready, and require the same entries.
   A container that stops gracefully and restarts in place is a second case: its drain deletes the slice, and the next start creates it again.
   What that does to the remotes' flows was not looked at.
-- **That the control plane mirrors the `Endpoints` object without the label** is read (K51).
-  The rehearsal of the Service's change saw no mirrored slice with the label and had no counter-check without it.
 - **A rest of the window without an `Endpoints` object** (C110).
   When a UDP Service with a selector has no such object, the write of the label wakes the controller, and the selector can go milliseconds later.
   An object that the control plane began to write before it saw the label can still arrive after that, without the label.
   That is reasoned; no run showed it.
-- **Each remedy has run with its tests on one CNI only,** and the whole e2e suite has not run since the second was built.
-  The pods' own slice, with a UDP Service that has no selector, has never run on Cilium; on kindnet `make test-restart` and `make test-slices` ran with it.
-  The forced hand-over and the two rollout tests, the tests of the first remedy, have not run on kindnet with it.
-  The plan's gate runs `make test-e2e` on both CNIs.
-- **The upgrade from the released v0.1.0** has not run yet (C108).
-  The plan's gate runs it once, by hand, under calls.
+- **`make test-stickiness` and `make test-controller-memory` have not run with the two remedies.**
+  The gate ran `make test-e2e` with them on both CNIs.
+  Of `make test-measure` it ran the rollouts on both CNIs and the returning node on kindnet only.
+- **The upgrade from the released v0.1.0** ran once, by hand, on kindnet, and no call failed (C108).
+  Every node was healthy and every gateway pod Ready.
+  It has not run on Cilium, with a gateway pod that is not Ready, or for a site whose only peer is on the node that is replaced.
+  No test of the repository covers it.
+- **The install page names the check before the upgrade after the upgrade.**
+  `docs/sources/how-to/install.md`: "Upgrade from 0.1.0" tells its reader to check that every gateway pod is ready before `helm upgrade`, and the section before it prints the `helm upgrade`.
+  A reader who works from top to bottom has run the command by then.
+  A pointer in front of the command, or the check in that place, would mend it.
 - **The `LoadBalancer` type** has not run with the pods' own slices, nor with a leftover slice of the control plane.
 - **The bound of 4 s on the wait for the first probe results** (C96) has not run at the capacity target.
 - **A cluster without the `Endpoints` API.**
@@ -189,9 +193,11 @@ Each row says what would determine it, where that is known.
   It changes nothing in the cause of the early take.
 - **The second loss of the returning node:** a Ready pod whose peers are not back, with endpoints as late as 129 to 192 s after the return.
   On kindnet, a stored port that the node had rewritten explains such a delay; whether it was wrong in the rounds on record was not checked.
+  With the two remedies one of four rounds on kindnet still showed it, with an endpoint 191 s after the return.
+  The pod's log does not name the port that its takeover waits for; a log of it would settle the question.
   On Cilium its timing was not looked into.
-- **The failed calls of a container that restarts in place** on kindnet: 11 of 168 and 7 of 224 in the two runs of 2027-01-02, and 2 to 8 in earlier runs.
-  All fell into the first 2 s after the kill.
+- **The failed calls of a container that restarts in place:** 11 of 168, 7 of 224 and 6 of 255 in three runs on kindnet on 2027-01-02, and 2 to 8 in earlier runs; 6 of 182 on Cilium in the gate of the two remedies.
+  On kindnet all fell into the first 2 s after the kill.
   `TestContainerRestartInPlace` logs them and sets no bound, and no cause is established.
 - **Four calls of the gate's measurements on kindnet that timed out alone,** with no hand-over near them.
   The node's connection tracking shows no connect for any of them.
