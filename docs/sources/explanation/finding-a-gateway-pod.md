@@ -167,7 +167,7 @@ Each slice carries the identity twice: in the label `dialin.bluedynamics.eu/pod`
 At its first sync, the pod deletes every site slice of its gateway that carries its node's label.
 One call deletes them all.
 Only then does the pod write its own slices.
-The delete removes the slices that a crashed predecessor on the node left behind.
+The delete removes the site slices that a crashed predecessor on the node left behind.
 The order also matters on Cilium, as {ref}`finding-a-gateway-pod-cilium` explains.
 
 **While the pod runs.**
@@ -176,7 +176,7 @@ It creates the slice of a site when it holds a first peer of the site.
 It updates the slice when the readiness or the ports change.
 It deletes the slice when it holds no peer of the site anymore.
 
-The pod reports ready once the restart takeover allows it and a later sync has written its slices with the first probe results.
+The pod reports ready once the restart takeover allows it and a later sync has written its site slices with the first probe results.
 A probe has a result when the service accepts the connection, refuses it, or does not answer in time.
 A probe of a peer without a WireGuard session has none.
 The pod waits at most 4 seconds for the results with the default settings.
@@ -192,8 +192,8 @@ A new pod that reported ready before its site's slice did would leave the Servic
 The pod waits for the first probe results before it reports ready.
 ```
 
-Other pods and the controller delete a pod's slices when they judge the pod dead.
-A pod whose Lease renewals lapse can find its slices gone.
+Other pods and the controller delete a pod's site slices when they judge the pod dead.
+A pod whose Lease renewals lapse can find these slices gone.
 After a renewal that follows a gap of half the Lease's duration or more, the pod reads its slices from the API again.
 It also rereads them every 5 minutes.
 It then writes back every slice that is missing or changed.
@@ -373,7 +373,7 @@ With the default settings, callers stop reaching a dead pod after about 12 secon
 
 The controller may run in the zone that failed.
 A standby replica must win the leader election before it acts.
-The gateway pods in the other zones delete the slices without waiting for it.
+The gateway pods in the other zones delete the site slices without waiting for it.
 The deletes are idempotent.
 Repeated deletes of the same slices do no harm.
 A pod deletes nothing after a round in which its own renewal or its read of the Leases failed.
@@ -382,7 +382,7 @@ The deletes also run apart from the renewal of the pod's own Lease.
 A slow API server cannot make a pod miss its own renewal.
 
 The identity protects the next start on the dead member's node.
-The new pod there writes slices with a new identity.
+The new pod there writes site slices with a new identity.
 The delete for the dead holder selects the old identity in the pod label.
 It leaves the new slices alone.
 The name protects them too.
@@ -395,7 +395,7 @@ The chance of that is 1 in 16,777,216.
 
 Two cases escape both deletes.
 A pod can die before its Lease names its identity.
-A container that restarts in place can also take its node's Lease over and die before it deletes the slices of the start before it.
+A container that restarts in place can also take its node's Lease over and die before it deletes the previous start's site slices.
 In both cases, the slices carry an identity that no delete for a dead holder selects.
 When no new pod starts on that node, no start deletes them by their node label either.
 Every 60 seconds the controller deletes the gateway's slices of nodes that left the gateway.
@@ -424,8 +424,8 @@ The pod stays dropped until its remaining slice changes.
 Cilium tracks the behavior as a bug in [issue 49077](https://github.com/cilium/cilium/issues/49077).
 
 A container that restarts in place keeps its pod's IP address.
-The slices of its previous start list the same address under other names.
-Suppose the new start wrote its slices first.
+The site slices of its previous start list the same address under other names.
+Suppose the new start wrote its site slices first.
 The Service would then have two slices for one address.
 The later delete of the old slices would drop the pod on Cilium.
 The start deletes its node's site slices before it writes its own.

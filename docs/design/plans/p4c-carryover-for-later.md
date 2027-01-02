@@ -24,11 +24,11 @@ The results of both are in the [plan 4c findings](../milestones/2026-12-m4c-find
   kube-proxy deletes the UDP flows of an endpoint that does not serve, and the control plane said so of every gateway pod that was not Ready (K43 to K45).
   Each pod now writes its own slice of the gateway's UDP Service, which says that it serves (C100 to C105, C110 and C111).
   Its test is `TestRestartingPodKeepsItsTunnelsBeforeReady` in `make test-restart`.
-  It failed on kindnet before the remedy and passes with it.
+  It failed on kindnet before the remedy and passes with it; on Cilium it has not run with the remedy.
   The numbers are under [The returned pod's timeouts on kindnet](../milestones/2026-12-m4c-findings.md#the-returned-pods-timeouts-on-kindnet).
 - **With kube-proxy, the only pod of a gateway took its tunnels back only when its takeover had run into its deadline** (K47).
   The same remedy solves it.
-  Its test is `TestRestartRecoveryOfTheOnlyPod` in `make test-restart`, which failed on kindnet before the remedy and passes with it.
+  Its test is `TestRestartRecoveryOfTheOnlyPod` in `make test-restart`, which failed on kindnet before the remedy and passes with it; on Cilium it has not run with the remedy.
 
 ## Findings of plan 4c
 
@@ -121,6 +121,10 @@ The calls and the facts are those of the [plan of the two remedies](2027-01-01-p
   The test that would pin it: read the node's connection tracking for the remotes' flows before the kill and when the new start is ready, and require the same entries.
 - **That the control plane mirrors the `Endpoints` object without the label** is read (K51).
   The rehearsal of the Service's change saw no mirrored slice with the label and had no counter-check without it.
+- **Each remedy has run with its tests on one CNI only,** and the whole e2e suite has not run since the second was built.
+  The pods' own slice, with a UDP Service that has no selector, has never run on Cilium; on kindnet `make test-restart` and `make test-slices` ran with it.
+  The forced hand-over and the two rollout tests, the tests of the first remedy, have not run on kindnet with it.
+  The plan's gate runs `make test-e2e` on both CNIs.
 - **The upgrade from the released v0.1.0** has not run yet (C108).
   The plan's gate runs it once, by hand, under calls.
 - **kube-proxy in its nftables and ipvs modes** was not run.

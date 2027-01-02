@@ -695,7 +695,7 @@ that then took the site's other server left the site without a ready endpoint
 **Member Leases and cleanup.** Each pod renews a Lease
 `<gateway>-member-<node>` every `memberLease.renewInterval`; the Lease's
 holder is the identity of the pod's start. When a member Lease expires
-(server or pod dead), the slices of that member are deleted by the
+(server or pod dead), the site slices of that member are deleted by the
 controller and, independently, by every live gateway pod (idempotent), each
 with one `DeleteCollection` that selects the gateway's slices labelled with
 the dead Lease's holder. The gateway pods do it too because the controller
@@ -724,7 +724,7 @@ own clock. After a lapse of more than half the duration in its own reads of
 the Leases, every count starts again. A pod acts only on Leases that exist,
 and only after a round in which both its own renewal and its read of the
 Leases succeeded, so a pod cut off from the API server deletes nothing.
-While a member stays dead, the pod deletes its slices again every 60 s, in
+While a member stays dead, the pod deletes its site slices again every 60 s, in
 case its pod wrote one meanwhile; a delete that failed is tried again at the
 next read of the Leases. The controller logs such a delete at Info the first
 time and at the first success after a failure, and the repeats every 60 s and
@@ -741,7 +741,7 @@ second; the limit stays.
 
 The controller judges the member Leases on its own clock as the pods do,
 reading them every `memberLease.renewInterval`, and deletes a dead member's
-slices as above. Until its first read after a start it takes the members'
+site slices as above. Until its first read after a start it takes the members'
 liveness from `status.endpoints[].ready`. When a count starts, at that read
 or after a lapse, a member the status carries as not ready counts as alive
 only once its Lease's `renewTime` or holder has changed, so a member that
@@ -929,7 +929,7 @@ the WireGuard device; readiness as described under restart takeover.
   EndpointSlices, waits 5 s for the data plane to drop it, lets running
   connections finish within the grace period, then exits. Callers of sites
   with peers on other servers see no failed calls. The new pod takes its
-  tunnels back (restart takeover), writes its slices with the first probe
+  tunnels back (restart takeover), writes its site slices with the first probe
   results and only then reports Ready, so the next server waits. That holds
   for a rollout of healthy nodes. It does not hold when a node returns during
   the rollout: the DaemonSet then takes a second server while the returned
@@ -988,9 +988,9 @@ the WireGuard device; readiness as described under restart takeover.
   way back to a version with the selector without an interruption, because
   its controller puts the selector back while the pods still write their own
   slices.
-- **Server outage:** the member Lease expires, the pod's slices are deleted
-  within about 12 s, the controller reports the server's member down and the
-  affected peers `ServerDown`, and the site runs on its peers on other
+- **Server outage:** the member Lease expires, the pod's site slices are
+  deleted within about 12 s, the controller reports the server's member down
+  and the affected peers `ServerDown`, and the site runs on its peers on other
   servers. The tunnels to the dead server come back when it does (restart
   takeover), or earlier if the remote re-resolves DNS on its own.
 - **Zone outage:** the same for every server of the zone at once. Sites
@@ -1540,8 +1540,8 @@ why write access to slices is a sensitive permission (CVE-2021-25740).
 - Site Services without selector; each pod writes its own EndpointSlices.
   Replaces per-site pod labels (same principle, scales to hundreds of sites,
   one writer per object).
-- Member Leases per pod; dead members' slices removed by the controller and
-  by all live gateway pods.
+- Member Leases per pod; dead members' site slices removed by the controller
+  and by all live gateway pods.
 - The controller is the only writer of status, built from per-address state
   ConfigMaps. The state follows the public address, not the node, so the
   takeover also works when the platform moves an address.
@@ -1764,7 +1764,8 @@ why write access to slices is a sensitive permission (CVE-2021-25740).
     by their labels, without migration code. Per-object deletes with
     preconditions were rejected (the maintainer).
   - C46: the e2e tests `TestContainerRestartInPlace` (a killed container
-    never leaves two slices for its pod; the slice changes its name) and
+    never leaves two slices of a site for its pod; the site slice changes
+    its name) and
     `TestTwoSlicesForOnePod` (a copied slice loses no call), on both
     CNIs. Deviation (R72): on Cilium, deleting one of two slices that name
     one pod drops that pod's backend until its remaining slice changes, so

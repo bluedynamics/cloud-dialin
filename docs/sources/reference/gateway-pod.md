@@ -114,13 +114,13 @@ These slices are its only endpoints.
 Each slice has one endpoint, the pod, and one port for each site port.
 {doc}`/explanation/finding-a-gateway-pod` explains how the Service uses the slices and why the pods write them.
 
-The name of a slice is `<serviceName>.<identity>`.
+The name of a site slice is `<serviceName>.<identity>`.
 The `serviceName` is the name of the site's Service.
 The `identity` is the pod's name, a dash, and six random hexadecimal digits.
 The pod draws the digits at every start of the process.
-A container that restarts in place gets new slices.
+A container that restarts in place gets new site slices.
 
-A slice carries these labels:
+A site slice carries these labels:
 
 | Label | Value |
 |---|---|

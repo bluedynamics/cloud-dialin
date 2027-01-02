@@ -1111,8 +1111,12 @@ In each run one remote was cut off and the pod on worker-4 deleted.
 | Runs | 2 | 3 |
 | Flows deleted at the change | 3 and 3 | 0, 0 and 0 |
 | `dial failed` lines of the pod in the next 20 s | 9 and 11 | 0, 0 and 0 |
-| Failed calls of the caller in the next 20 s | 25 and 24 | 0, 0 and 0 |
+| Failed calls to the three sites whose remotes were not cut off, in the next 20 s | 25 and 24 | 0, 0 and 0 |
 | The peers' stored ports afterwards | rewritten | true |
+
+The table leaves out the calls to the site of the remote that was cut off: 18 of them failed in the 20 s of each of the five runs.
+Of the 25, 5 failed after a second deletion, 16.5 s after the change, when the pod turned Ready.
+That deletion comes from the trial having two Services for the gateway.
 
 One run before these five was thrown out, the one with a single pod in the slice.
 
@@ -1805,6 +1809,11 @@ The runs of this plan differ from them in these points, and the logs win.
     The test shows that the pod's slice of the UDP Service gets no write; no cluster test looks at the flows.
 21. **kube-proxy in its nftables and ipvs modes, and Kubernetes versions other than v1.36.1.**
     That the same code serves the three modes from v1.32.0 to v1.36.1 is read.
+22. **The remedies on both CNIs, and the whole e2e suite with them.**
+    The pods' own slice, with a UDP Service that has no selector, has never run on Cilium.
+    With it, `make test-restart` and `make test-slices` ran on kindnet; the data-plane, the controller and the zone tests have not run on either CNI, so the whole of `make test-e2e` has not run since it was built.
+    The forced hand-over and the two rollout tests have run on Cilium with the readiness remedy and not on kindnet.
+    The gate of the [plan of the two remedies](../plans/2027-01-01-p4c-remedies.md) runs `make test-e2e` on both CNIs.
 
 ## The gates
 
