@@ -965,7 +965,10 @@ the WireGuard device; readiness as described under restart takeover.
   endpoint is left. So no pod address is ever in two slices of the Service,
   which a data plane answers by dropping the address or by taking the
   conditions of either slice (K50), and the leftover is gone when the last
-  pod has been replaced.
+  pod has been replaced. It stays when a node leaves the gateway after the
+  selector went and before its pod was replaced: no new pod takes that node's
+  endpoint out, and the controller's sweep deletes the operator's slices
+  only. A new pod looks for such slices at its first sync only.
 
   The selector goes in two steps, because the control plane also keeps an
   `Endpoints` object for a Service with a selector, leaves it when the
@@ -974,14 +977,19 @@ the WireGuard device; readiness as described under restart takeover.
   `endpointslice.kubernetes.io/skip-mirror: "true"`, and it copies a
   Service's labels to the object while the selector is there. The rendered
   Service therefore always carries that label. When the controller finds the
-  Service with a selector and the object without the label, it writes the
-  Service's labels, leaves the selector and `publishNotReadyAddresses`, logs
-  what it waits for, ends the reconcile before the DaemonSet and comes back
-  after 1 s. When the object has the label or does not exist, it writes the
-  Service without the selector and goes on. The object stays, inert, until
-  the Service goes. On a cluster where nothing copies the label the
-  controller waits until somebody deletes the object by hand; only its log
-  says so.
+  Service with a selector, it takes the second step only when both hold: the
+  Service already carries the label, and the object has it or does not exist.
+  Otherwise it takes the first step: it writes the Service's labels, leaves
+  the selector and `publishNotReadyAddresses`, logs what it waits for, ends
+  the reconcile before it lists the nodes and writes the Role and the
+  DaemonSet, and comes back after 1 s, or sooner when the Service's change
+  itself wakes it. In the second step it writes the Service without the
+  selector and goes on. The label comes first also when there is no object:
+  the control plane may be writing one at that moment, for a young Service or
+  after a delete by hand, and it copies no label to it once the selector is
+  gone. The object stays, inert, until the Service goes. On a cluster where
+  nothing copies the label to an object that exists, the controller waits
+  until somebody deletes the object by hand; only its log says so.
 
   The controller and the gateway image are of one version: a pod of this
   version under a Service with a selector would be named twice. There is no
@@ -1297,8 +1305,14 @@ Three layers, each used for what only it can prove.
     site was. A pod now reports Ready after its sites' first probe results
     (see "EndpointSlices"), and the exception that let the two rollout tests
     fail by this cause has ended (C99): a call they lose is a finding.
-    `TestRolloutWaitsForADownNode` can still meet the returning node (K42,
-    see [Rollouts and outages](#rollouts-and-outages)). The lost call of the
+    `TestRolloutWaitsForADownNode` still meets the returning node (K42, see
+    [Rollouts and outages](#rollouts-and-outages)), whose return alone cannot
+    cost acme a call, because acme has no server there. A failure counts as
+    the returning node's only when the test's log shows that the DaemonSet
+    took one of acme's two servers while the other had no ready pod, after the
+    node's return: the rollout log, which names each node's pod and its
+    readiness once a second, or a negative `pod_ready_to_delete_ms` in the
+    hand-over's line. Any other failure is a finding. The lost call of the
     crosswise test was likely a weakness of the test's settle step, which the
     node step solves; for that one run the cause is not established, because
     it had no recorder.
@@ -1308,8 +1322,9 @@ Three layers, each used for what only it can prove.
     `OnDelete` it deletes the pod on one of a site's two servers, waits until
     the API shows the new pod Ready and deletes the pod on the other server
     at once, in four rounds with the order swapped each round. No call fails,
-    and the API always shows a ready endpoint of the site. It failed before
-    the readiness above and passes with it.
+    and the API always shows a ready endpoint of the site. On Cilium it
+    failed before the readiness above and passes with it; it has not run on
+    kindnet.
   - `TestRestartingPodKeepsItsTunnelsBeforeReady` in `make test-restart`,
     part of `make test-e2e`: a restarted pod with four listed peers, of which
     one remote is cut off, so the takeover stays open. When the other three
@@ -1655,6 +1670,10 @@ why write access to slices is a sensitive permission (CVE-2021-25740).
     a window of about 250 ms a new pod's slice of the same name can be
     lost; it comes back at the next full read, at most 5 minutes later.
     Plan 4a closes that rest with the identity in the slice name (C45).
+    Amended by C103 and C111: all this holds for the site slices. The slice
+    of the UDP Service has no pod label, and a starting pod takes it over in
+    place; the deletes for a dead member and the drain's first step leave it,
+    and the drain deletes it as its last act.
   - C21: a pod is ready only after the takeover and one complete slice sync.
     Amended by C96: that sync carries the sites' first probe results, for
     which the pod waits 4 s at most. The address-state saves start at the
@@ -1762,7 +1781,10 @@ why write access to slices is a sensitive permission (CVE-2021-25740).
     start's slices cannot delete the next start's; this closes R12's rest.
     Deletes stay one `DeleteCollection` each; slices with the old names go
     by their labels, without migration code. Per-object deletes with
-    preconditions were rejected (the maintainer).
+    preconditions were rejected (the maintainer). Amended by C102 and C111:
+    this holds for the site slices. The slice of the UDP Service is named
+    `<gateway>-wireguard.<node>`, and the drain deletes it by its name, with
+    the version it read as the precondition.
   - C46: the e2e tests `TestContainerRestartInPlace` (a killed container
     never leaves two slices of a site for its pod; the site slice changes
     its name) and
@@ -1837,14 +1859,17 @@ why write access to slices is a sensitive permission (CVE-2021-25740).
   - C98: `TestRolloutHandsOverBetweenASitesServers` forces the order of a
     rollout that lost calls.
   - C99: C95 of the follow-up plan ends: a call that a rollout test loses is
-    a finding, whatever its logged hand-over says.
+    a finding, whatever its logged hand-over says. The one exception is a
+    failure of `TestRolloutWaitsForADownNode` whose log shows the returning
+    node as the cause (see [Testing](#testing)).
   - C100 to C103 and C111: each pod writes its own slice of the UDP Service,
     named by the node; the slice always serves, a start takes it over in
     place, and the drain deletes it last (see [Services](#services)).
   - C104, C105 and C110: the UDP Service has neither a selector nor
-    `publishNotReadyAddresses`; a Service of an earlier version loses its
-    selector in two steps, for which the controller reads the Service's
-    `Endpoints` object (see [Rollouts and outages](#rollouts-and-outages)).
+    `publishNotReadyAddresses`; a Service of an earlier version gets a label
+    first and loses its selector second, for which the controller reads the
+    Service's `Endpoints` object (see
+    [Rollouts and outages](#rollouts-and-outages)).
   - C106 and C107: the two tests of the own slice, for a pod that is not
     ready and for the only pod of a gateway.
   - C108: the upgrade from the released version is run once by hand and is no

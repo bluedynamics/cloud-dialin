@@ -157,18 +157,36 @@ Keep the controller and the gateway pods on the same version.
 Leave `image.controller.tag` and `image.gateway.tag` empty, or set both to the same tag.
 An empty tag selects the version of the chart.
 
+```{warning}
+Do not set `image.gateway.tag` to 0.1.0 under a later controller.
+The later controller removes the selector of each gateway's WireGuard Service.
+Pods of version 0.1.0 do not write the slices that the Service then needs.
+A node then loses its WireGuard endpoint when its pod is next replaced.
+Nothing restores the endpoint until a gateway pod of the later version runs on the node.
+```
+
 (install-upgrade-from-0-1-0)=
 ### Upgrade from 0.1.0
 
 In version 0.1.0, the WireGuard Service of a gateway has a selector.
 Later versions remove it.
-The controller changes the Service in place and then replaces the gateway pods.
+The controller first puts a label on the Service.
+It then removes the selector and replaces the gateway pods.
 {ref}`finding-a-gateway-pod-wireguard` explains the change.
 
 ```{warning}
 You cannot go back to 0.1.0 without an interruption of the tunnels.
 The controller of version 0.1.0 would give the Service its selector back while the gateway pods still write their own slices.
 ```
+
+Before you run `helm upgrade`, check that every gateway pod is ready:
+
+```shell
+kubectl get pods --all-namespaces -l app.kubernetes.io/name=cloud-dialin-gateway
+```
+
+Each pod must show `1/1` in the column `READY`.
+On a cluster with kube-proxy, a pod that is not ready when the selector goes can lose calls at each step of the rollout.
 
 Upgrade the release as {ref}`install-upgrade` shows.
 Then wait for the new controller:
@@ -209,6 +227,12 @@ kubectl -n "$GATEWAY_NAMESPACE" get endpointslices -l "kubernetes.io/service-nam
 After the rollout, each gateway node has one slice, named `<gateway>-wireguard.<node>`.
 A slice with another name belongs to the control plane.
 It goes with the last gateway pod of version 0.1.0.
+It stays when a node left the gateway after the selector went and before the node got a new pod.
+Delete such a leftover after the rollout, for example the slice `main-wireguard-abcde`:
+
+```shell
+kubectl -n "$GATEWAY_NAMESPACE" delete endpointslice main-wireguard-abcde
+```
 
 The control plane also leaves an `Endpoints` object with the name of the Service.
 The object has no effect, and Kubernetes deletes it with the Service.
@@ -221,11 +245,18 @@ kubectl -n "$GATEWAY_NAMESPACE" delete endpoints "$GATEWAY-wireguard"
 (install-upgrade-waiting)=
 ### When the Service keeps its selector
 
-Before the controller removes the selector, it sets the label `endpointslice.kubernetes.io/skip-mirror` on the Service.
+The controller removes the selector in two steps.
+It always sets the label `endpointslice.kubernetes.io/skip-mirror` on the Service first.
 The control plane copies the label to the `Endpoints` object of the same name.
 The controller waits for the copy and looks again every second.
-The gateway pods keep their version until then.
-No condition of the gateway shows the wait.
+It removes the selector when the object has the label, or when the Service has the label and no such object exists.
+
+While the controller waits, it updates nothing else for that gateway.
+It does not read the nodes.
+It writes neither the gateway's Role nor its DaemonSet.
+The gateway pods keep their version.
+The endpoints and the condition `Ready` in the gateway's status stay as they were.
+No condition shows the wait.
 
 Look for it in the log of the controller:
 

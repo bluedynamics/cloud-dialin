@@ -42,6 +42,7 @@ Findings 1 to 4 hold the state after the plan of the two remedies and after the 
    Solved: see [Solved by the plan of the two remedies](#solved-by-the-plan-of-the-two-remedies).
    C95 of the [follow-up plan](2026-12-28-p4c-findings.md), which said when a failure of the two rollout tests is no new finding, has ended (C99).
    A call that `TestRolloutLosesNoCall` or `TestRolloutWaitsForADownNode` loses is a finding again.
+   The one exception, a loss that the returning node explains, is in the row on it under [Open points of the two remedies](#open-points-of-the-two-remedies).
    What the other candidates for a remedy would have done stands in the [open points of the findings record](../milestones/2026-12-m4c-findings.md#open-points-for-the-maintainer).
 2. **A call failed right after the calls had settled.**
    Solved by the node step of the failover helper: see [Finding 2](../milestones/2026-12-m4c-findings.md#finding-2-a-call-fails-right-after-the-calls-have-settled).
@@ -109,9 +110,14 @@ The calls and the facts are those of the [plan of the two remedies](2027-01-01-p
   The test that would pin it: delete a held peer's flows on the node by hand, restart the pod, and bound the time until the peer is back.
 - **The returning node** (K42, finding 3), still deferred.
   A rollout that the operator drives would guard a site against both losses.
-  Until then `TestRolloutWaitsForADownNode` can meet a returning node that takes a second server; its failure is recorded with its line and sorted by K42.
+  Until then `TestRolloutWaitsForADownNode` meets a returning node, and the DaemonSet can take a second gateway server.
+  Acme has no server on that node, so the return alone cannot cost acme a call.
+  A failure of the test counts as the returning node's only when its log shows that the DaemonSet took one of acme's two servers while the other had no ready pod, after the line that says `unpaused` (C99).
+  Two things in the log show that: the lines `rollout log`, which name each node's pod and its readiness once a second, and a negative `pod_ready_to_delete_ms` in the line `measure: rollout test=TestRolloutWaitsForADownNode`.
+  Any other failure of the test is a finding.
+  The [findings record](../milestones/2026-12-m4c-findings.md#open-points-for-the-maintainer) says how to read the two.
 - **The wait for the label shows in the log only** (C110).
-  While the `Endpoints` object of a UDP Service with a selector lacks the label, the controller keeps the gateway pods at their version and logs one line per reconcile.
+  While a UDP Service with a selector or its `Endpoints` object lacks the label, the controller keeps the gateway pods at their version and logs one line per reconcile.
   Where nothing copies the label the wait does not end.
   The gateway's `Ready` condition stays as it was, and `status.observedGeneration` follows the generation although the DaemonSet has not followed.
   A condition would show such a wait.
@@ -119,14 +125,30 @@ The calls and the facts are those of the [plan of the two remedies](2027-01-01-p
 - **That a remote's flow survives a container restart in place** is reasoned (K52).
   `TestContainerRestartInPlace` requires that the restart does not write the node's slice of the UDP Service, and no cluster test looks at the flows.
   The test that would pin it: read the node's connection tracking for the remotes' flows before the kill and when the new start is ready, and require the same entries.
+  A container that stops gracefully and restarts in place is a second case: its drain deletes the slice, and the next start creates it again.
+  What that does to the remotes' flows was not looked at.
 - **That the control plane mirrors the `Endpoints` object without the label** is read (K51).
   The rehearsal of the Service's change saw no mirrored slice with the label and had no counter-check without it.
+- **A rest of the window without an `Endpoints` object** (C110).
+  When a UDP Service with a selector has no such object, the write of the label wakes the controller, and the selector can go milliseconds later.
+  An object that the control plane began to write before it saw the label can still arrive after that, without the label.
+  That is reasoned; no run showed it.
 - **Each remedy has run with its tests on one CNI only,** and the whole e2e suite has not run since the second was built.
   The pods' own slice, with a UDP Service that has no selector, has never run on Cilium; on kindnet `make test-restart` and `make test-slices` ran with it.
   The forced hand-over and the two rollout tests, the tests of the first remedy, have not run on kindnet with it.
   The plan's gate runs `make test-e2e` on both CNIs.
 - **The upgrade from the released v0.1.0** has not run yet (C108).
   The plan's gate runs it once, by hand, under calls.
+- **The `LoadBalancer` type** has not run with the pods' own slices, nor with a leftover slice of the control plane.
+- **The bound of 4 s on the wait for the first probe results** (C96) has not run at the capacity target.
+- **A cluster without the `Endpoints` API.**
+  There the controller's read of the object fails, and with it every reconcile of a gateway whose UDP Service carries the label and still has a selector.
+  That is read and was not run.
+- **A slice of another writer that names a pod after the pod's first sync.**
+  A pod looks for such slices of the UDP Service at its first sync only, so it takes its endpoint over at its next start and not before.
+  Nothing sweeps a leftover slice of another writer: the controller's sweep selects the operator's own slices.
+- **The version number of a release that carries a change without a way back** is the maintainer's to choose.
+  The pages say "0.1.1" where they mark what the two remedies changed.
 - **kube-proxy in its nftables and ipvs modes** was not run.
   The code that deletes the flows is the same in all three modes from v1.32.0 to v1.36.1; that is read.
 - **The report to kube-proxy's project** about the deleted flows of an endpoint that its rules still use.
@@ -204,6 +226,25 @@ File names refer to the head of branch `test/p4c-e2e`.
 - **`TestMeasureDataplaneLag` prints its lines after its last round.**
   A failure in a later round loses the lines of the rounds before; the three other measurements print them.
 - **`apiGap` gives the window's start as `gap_at`** for a gap that is already open there.
+
+## Deferred remarks on the code of the two remedies
+
+Each item names the file and the symbol.
+No run showed a wrong behaviour from one of them.
+
+- **The wake-up at the end of the readiness wait is not pinned by a test.**
+  `internal/gateway/serve.go`, `sliceLoop`: without it the loop sees the end of the wait at its next tick, which costs at most 1 s of readiness.
+- **A peer that is released and held again between two ticks of the prober keeps its former probe result.**
+  `internal/probe/prober.go`, `SiteDecided`: the site then counts as decided by a result from before the release.
+- **The order of `SiteDecided` and `SiteReady` is held by a comment.**
+  `internal/gateway/serve.go`, `desiredSlices`: one method of the prober that returns both would hold it in code.
+- **The bounds of 16 s and 18 s stand in two places.**
+  `e2e/restart/notready_test.go` and `e2e/restart/restart_test.go`: the tests repeat them instead of sharing constants.
+- **The assertion with the message "the delete did not hang" also holds when the delete is never called.**
+  `internal/gateway/drain_test.go`, `TestLastSaveAndSliceDeleteShareTheirBound`: two other tests pin the call.
+- **`internal/epslices/slices.go` holds three concerns in one file:** the site slices, the slice of the UDP Service and the take-over from other writers.
+- **Each read of `Endpoints` logs the API server's deprecation warning** while the controller waits for the label.
+  `internal/controller/gateway.go`, `mayBeMirrored`: on Kubernetes 1.33 or later that is a second line per reconcile.
 
 ## Not in plan 4c
 

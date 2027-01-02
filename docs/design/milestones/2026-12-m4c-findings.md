@@ -1133,6 +1133,8 @@ The controller removes the selector of an existing Service in two steps (C110).
 The plan first had one step.
 While Task 4 was built, the control plane's source showed that the Service's `Endpoints` object stays when the selector goes, and that the control plane then mirrors it into one more slice with every address in it (K51).
 The label `endpointslice.kubernetes.io/skip-mirror` on that object prevents the mirror, and the control plane copies it from the Service as long as the selector is there.
+The selector goes only when the Service carries the label and the object has it or does not exist.
+So the label always comes first, also without an object: the control plane may be writing one at that moment, and nobody would copy the label to it once the selector is gone.
 
 The [spec](../specs/2026-12-09-cloud-dialin-design.md#services) describes both as they are built.
 
@@ -1219,7 +1221,7 @@ Then the controller started.
 | 2 | The `Endpoints` object has the label |
 | 3 | The selector and `publishNotReadyAddresses` are gone, 1.04 to 1.06 s after the controller's first reconcile |
 
-- No slice by `endpointslicemirroring-controller.k8s.io` appeared in 1036 samples, one every 50 ms, which cover 21 s after the selector went.
+- No slice by `endpointslicemirroring-controller.k8s.io` appeared in 1036 samples, one every 50 ms, which cover the whole rehearsal, 21 s of it after the selector went.
 - The control plane's slice stayed with its four addresses, as K48 says.
 - The controller logged its line about the wait twice, and the API server's warning that `Endpoints` is deprecated three times, once per read.
 - The DaemonSet was not written, because its template was already that of this version.
@@ -1227,6 +1229,7 @@ Then the controller started.
 The rehearsal does not show a rollout after the selector went, in which each new pod takes its node's endpoint out of the control plane's slice.
 No remote was connected.
 It has no counter-check: that the control plane mirrors the object without the label is read and was not run.
+It had an `Endpoints` object from the start; a Service without the label and without an object ran against the test API server only, where no control plane writes one.
 
 While the controller waits for the label, it logs one line per reconcile, about one per second, and the deprecation warning once per read.
 The gateway's `Ready` condition stays as it was.
@@ -1892,7 +1895,16 @@ Each keeps its earlier text under the decision, because the decision rests on it
 
 2. **Whether the two rollout tests may stay red until then.**
    **Ended** with the remedy (C99): a call that one of the two tests loses is a finding again, whatever its logged hand-over says.
-   `TestRolloutWaitsForADownNode` can still meet the returning node (K42), and a failure of it is sorted by that.
+   `TestRolloutWaitsForADownNode` still meets the returning node (K42).
+   Acme has no server on that node, so the return alone cannot cost acme a call.
+   A failure of the test counts as the returning node's only when its log shows that the DaemonSet took one of acme's two servers, worker-1 and worker-3, while the other had no ready pod, after the line `down node: <node> unpaused`.
+   Either of two lines shows it:
+   - The lines `rollout log` name each gateway node's live pod with its readiness, once a second when something changed.
+     The first line without the old pod of one of the two servers then has no pod with `ready=true` on the other.
+   - The line `measure: rollout test=TestRolloutWaitsForADownNode` has a negative `pod_ready_to_delete_ms`: the pod on the server that came second was deleted before the new pod on the first one was Ready.
+
+   Any other failure of the test is a finding, also one whose log shows neither line.
+   The log has three limits: the rollout log can miss a state shorter than a second, its last line counts the nodes without a ready pod and does not name them, and the hand-over's line says `unavailable` when the recorder lacks a part of the hand-over.
    Before the remedy it was open:
    `TestRolloutLosesNoCall` and `TestRolloutWaitsForADownNode` keep their assertion of no failed call for acme.
    They can fail by the established cause on both CNIs, and C95 says when such a failure is no new finding.

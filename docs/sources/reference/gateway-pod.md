@@ -181,6 +181,8 @@ It updates a slice of this name that an earlier pod left.
 A container that restarts in place leaves the slice unchanged.
 At the same sync, the pod removes its node's endpoint from every slice of this Service that another writer manages.
 It deletes such a slice when no endpoint remains.
+The pod looks for such slices at its first sync only.
+A slice with the node's endpoint that another writer adds later names the pod a second time until the pod's next start.
 
 The slice goes in these cases:
 

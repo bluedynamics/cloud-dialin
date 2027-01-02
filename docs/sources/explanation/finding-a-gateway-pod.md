@@ -331,10 +331,13 @@ The pod deletes the slice only when it still names the pod's own address.
 
 **The Service of an earlier version.**
 In version 0.1.0 the Service has a selector, and the control plane writes its slice.
-That slice stays when an upgrade removes the selector.
+An upgrade puts a label on the Service and then removes the selector.
+The label comes first in every case.
+Without it, the control plane could write one more slice when the selector goes.
+The slice that the control plane wrote before stays.
 The pods of version 0.1.0 stay reachable through it.
 Each new pod removes its node's endpoint from that slice before it writes its own.
-The last new pod deletes it.
+The last new pod deletes it, unless a node left the gateway before it got a new pod.
 No address is ever in two slices of the Service.
 {ref}`finding-a-gateway-pod-cilium` explains why that matters.
 {ref}`install-upgrade-from-0-1-0` shows what to do for such an upgrade.

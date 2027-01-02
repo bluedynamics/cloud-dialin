@@ -227,10 +227,10 @@ The pod answers it.
 
 The takeover allows the pod to report ready when every recorded peer is back, or after 30 seconds.
 The pod then waits for the first probe results of its sites, for at most 4 seconds with the default settings.
-It reports ready when a sync has written these results into the endpoint slices of its sites.
+It reports ready when a sync has written the results that it has by then into the endpoint slices of its sites.
 A failed probe is a result too.
 A site whose service is down does not hold the pod back.
-A rollout moves on to the next server only then.
+A rollout moves on to the next server only when the pod reports ready.
 Readiness does not end the takeover.
 The pod keeps waiting for each recorded peer until that peer's 3 minutes have passed.
 The UDP Service sends datagrams to the pod before the pod is ready.
@@ -325,7 +325,7 @@ The pod saves its address state once more and exits.
 {ref}`gateway-pod-shutdown` lists the steps.
 The new pod takes the tunnels back with the restart takeover.
 The rollout waits until the new pod reports ready.
-At that time, the site slices of the new pod carry the first probe results of its sites.
+At that time, the site slices of the new pod carry the first probe results of its sites, unless the wait for them ended first.
 The next server to restart can be the other server of a site.
 When the site passes its probes, its Service already has a ready endpoint on the new pod.
 A site with peers on other servers keeps serving during the rollout.
