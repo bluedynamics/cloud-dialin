@@ -818,6 +818,63 @@ func TestReadyWaitsForTheFirstProbeResults(t *testing.T) {
 	assert.True(t, sliceReady(tb.client, acmeSlice), "ready before the site's endpoint")
 }
 
+// Every site of which the pod holds a peer counts, wherever it stands in the
+// configuration: a pod holds many sites, and a rollout that goes on costs each
+// one that has no result yet its last ready endpoint.
+func TestReadyWaitsForEveryHeldSite(t *testing.T) {
+	for name, undecidedLast := range map[string]bool{
+		"the site without a result first": false,
+		"the site without a result last":  true,
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, acme := newAcmeBed(t)
+			other := b.addSite(t, "other", otherAddr, otherSource, sitePort(t, "http", 8080))
+			if undecidedLast {
+				slices.Reverse(b.sites.Sites)
+			}
+			// One-way loss: acme's initiations arrive and hold the peer, which
+			// gets no session, so acme gets no probe result.
+			b.net.Drop(gwSource, acme.source, true)
+			// The takeover waits for the other site's peer only.
+			opts := b.options(&memStore{state: addrstate.State{Node: workerNode, Peers: []addrstate.PeerState{{
+				PublicKey: other.pub().String(), Endpoint: other.source.String(),
+				LastHandshake: time.Now().Add(-10 * time.Second),
+			}}}})
+			opts.PeerIdleTimeout = 8 * time.Second // the remote initiates again every 5 s
+			// Far above the test's bounds: the end of the wait for the results
+			// does not make the pod ready.
+			opts.ProbeTimeout = 30 * time.Second
+			g := run(t, opts)
+			h := g.g.Handler()
+			acmePeer := func() gateway.PeerStatus {
+				peers := g.status().Peers
+				return peers[slices.IndexFunc(peers, func(p gateway.PeerStatus) bool { return p.Site == "acme" })]
+			}
+			require.Eventually(t, func() bool { return g.g.ProxyAddr("acme", "http") != nil }, time.Second, poll,
+				"the device did not open")
+			b.startRemote(t, acme).ServeEcho(t, 8080)
+			require.Eventually(t, func() bool { return acmePeer().Held }, 2*time.Second, poll,
+				"the remote's initiations did not hold acme's peer")
+			require.False(t, g.status().Takeover.Done, "the takeover ended before the pod held acme; the test proves nothing")
+
+			b.startRemote(t, other).ServeEcho(t, 8080)
+			require.Eventually(t, func() bool { return g.status().Takeover.Done && sliceReady(b.client, otherSlice) },
+				wgtest.SessionTimeout, poll, "the other site has no first probe result")
+			require.Never(t, func() bool { return readyzCode(h) != http.StatusServiceUnavailable }, 3*time.Second, poll,
+				"ready although acme has no probe result")
+			require.True(t, acmePeer().Held, "the pod let go of acme's peer; the test proves nothing")
+			_, err := getSlice(b.client, acmeSlice)
+			require.NoError(t, err, "the pod holds the peer, so its slice is there")
+			require.False(t, sliceReady(b.client, acmeSlice))
+
+			b.net.Drop(gwSource, acme.source, false)
+			require.Eventually(t, func() bool { return readyzCode(h) == http.StatusOK }, wgtest.SessionTimeout, poll,
+				"not ready after acme's first probe passed")
+			assert.True(t, sliceReady(b.client, acmeSlice), "ready before acme's endpoint")
+		})
+	}
+}
+
 // A site whose service is down holds the pod back for its first probe only:
 // the refused dial is a result.
 func TestReadyDoesNotWaitForAFailingSite(t *testing.T) {
