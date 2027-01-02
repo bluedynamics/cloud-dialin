@@ -249,7 +249,7 @@ func selector(o Options, key, name string) metav1.ListOptions {
 // WireGuard Service first, when it has one. It returns the joined errors of the
 // slices that failed; one failure does not stop the others. When a step before
 // the first write fails it writes none, and the next Sync starts over. It
-// never deletes a slice of the WireGuard Service.
+// never deletes the node's slice of the WireGuard Service.
 func (w *Writer) Sync(ctx context.Context, desired []Desired) error {
 	if !w.cleared {
 		// The first Sync writes every slice afresh; a Resync asked for
@@ -320,12 +320,14 @@ func (w *Writer) clearNode(ctx context.Context) error {
 // endpoint left. The control plane wrote them while the Service had a selector,
 // and leaves them when the selector goes. No pod address may be in two slices
 // of one Service: a data plane drops the address when one of them goes, or
-// takes its conditions from either.
+// takes its conditions from either. The slice with the node's own name is no
+// other writer's, whatever its managed-by label says: it stays, and the write
+// that follows restores the label.
 func (w *Writer) takeOver(ctx context.Context) error {
 	if w.opts.GatewayPort == 0 {
 		return nil
 	}
-	service := GatewayServiceName(w.opts.Gateway)
+	service, own := GatewayServiceName(w.opts.Gateway), BuildGateway(w.opts).Name
 	log := w.opts.Logger.With("service", service, "node", w.opts.Node)
 	list, err := w.opts.slices().List(ctx, metav1.ListOptions{
 		LabelSelector: labelServiceName + "=" + service + "," + labelManagedBy + "!=" + ManagedBy,
@@ -336,12 +338,19 @@ func (w *Writer) takeOver(ctx context.Context) error {
 	}
 	for i := range list.Items {
 		s := &list.Items[i]
+		if s.Name == own {
+			continue
+		}
 		changed, err := w.removeNode(ctx, s)
 		if err != nil {
 			log.Warn("take over the node's endpoint failed", "slice", s.Name, "error", err)
 			return err
 		}
-		if changed {
+		switch {
+		case !changed:
+		case len(s.Endpoints) == 0:
+			log.Info("deleted another writer's endpoint slice, which had no endpoint", "slice", s.Name)
+		default:
 			log.Info("took over the node's endpoint from another writer's endpoint slice", "slice", s.Name)
 		}
 	}
@@ -350,9 +359,9 @@ func (w *Writer) takeOver(ctx context.Context) error {
 
 // removeNode removes the node's endpoints from s, which another writer
 // manages, or deletes s when it has no endpoint left, and reports whether it
-// had to. Both calls fail with a Conflict when s has changed since it was read:
-// an endpoint of another node must not go with it, as nobody would write it
-// again. A slice that is gone is no error.
+// did one of the two. Both calls fail with a Conflict when s has changed since
+// it was read: an endpoint of another node must not go with it, as nobody would
+// write it again. A slice that is gone is no error.
 func (w *Writer) removeNode(ctx context.Context, s *discoveryv1.EndpointSlice) (bool, error) {
 	left := slices.DeleteFunc(slices.Clone(s.Endpoints), func(e discoveryv1.Endpoint) bool {
 		return e.NodeName != nil && *e.NodeName == w.opts.Node
@@ -370,7 +379,7 @@ func (w *Writer) removeNode(ctx context.Context, s *discoveryv1.EndpointSlice) (
 		return false, nil
 	}
 	if apierrors.IsNotFound(err) {
-		err = nil
+		return false, nil
 	}
 	return err == nil, err
 }

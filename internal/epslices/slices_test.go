@@ -19,6 +19,7 @@ package epslices
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -778,6 +779,40 @@ func TestFirstSyncUpdatesTheNodesGatewaySliceInPlace(t *testing.T) {
 	}
 }
 
+// The node's slice stays the writer's own when somebody removed or changed its
+// managed-by label by hand, which makes it look like another writer's: the
+// first Sync restores the label with one update and never deletes the slice,
+// as a container that restarts in place would lose its flows with it.
+func TestTakeOverLeavesTheNodesOwnSlice(t *testing.T) {
+	restored := []string{"get " + gatewaySlice, "update " + gatewaySlice}
+	for _, tc := range []struct {
+		name   string
+		change func(*discoveryv1.EndpointSlice)
+		calls  []string // on the slice
+	}{
+		{"the label removed", func(s *discoveryv1.EndpointSlice) { delete(s.Labels, labelManagedBy) }, restored},
+		{"the label changed", func(s *discoveryv1.EndpointSlice) { s.Labels[labelManagedBy] = "somebody" }, restored},
+		{"the label kept", nil, restored[:1]},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := newClient()
+			o := gatewayOptions(client)
+			found := seedGateway(t, client, o, tc.change)
+			createSlice(t, client, foreignSlice("main-wireguard-abcde", "main-wireguard", [2]string{"worker-1", "10.244.1.7"}))
+			client.ClearActions()
+
+			require.NoError(t, NewWriter(o).Sync(context.Background(), []Desired{acme(true)}))
+
+			want := append([]string{"delete-collection", "list", "delete main-wireguard-abcde"}, tc.calls...)
+			assert.Equal(t, append(want, "create acme.gw-new"), calls(client))
+			got, err := getSlice(t, client, gatewaySlice)
+			require.NoError(t, err)
+			assert.Equal(t, BuildGateway(o).Labels, got.Labels)
+			assert.Equal(t, found.Endpoints, got.Endpoints)
+		})
+	}
+}
+
 // The slice stays as it was written while the sites come and go.
 func TestGatewaySliceIsWrittenOnce(t *testing.T) {
 	client := newClient()
@@ -1053,6 +1088,50 @@ func TestFailedTakeOverWritesNothing(t *testing.T) {
 			require.NoError(t, w.Sync(ctx, []Desired{acme(true)}))
 			assert.Equal(t, append(tc.retried, "get "+gatewaySlice, "create "+gatewaySlice, "create acme.gw-new"),
 				calls(client))
+		})
+	}
+}
+
+// The log says what became of another writer's slice: a slice without an
+// endpoint is deleted, and nothing is taken over from it.
+func TestTakeOverLogsWhatItDid(t *testing.T) {
+	const (
+		tookOver = "took over the node's endpoint from another writer's endpoint slice"
+		deleted  = "deleted another writer's endpoint slice, which had no endpoint"
+	)
+	for _, tc := range []struct {
+		name      string
+		endpoints [][2]string
+		gone      bool // when the writer changes it
+		want      []string
+	}{
+		{"the node's endpoint beside another's", [][2]string{{"worker-1", "10.244.1.7"}, {"worker-2", "10.244.2.5"}},
+			false, []string{tookOver}},
+		{"the node's endpoint alone", [][2]string{{"worker-1", "10.244.1.7"}}, false, []string{tookOver}},
+		{"no endpoint", nil, false, []string{deleted}},
+		{"no endpoint, and gone", nil, true, nil},
+		{"another node's endpoint", [][2]string{{"worker-2", "10.244.2.5"}}, false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := newClient()
+			createSlice(t, client, foreignSlice("main-wireguard-abcde", "main-wireguard", tc.endpoints...))
+			client.PrependReactor("delete", "endpointslices", func(k8stesting.Action) (bool, runtime.Object, error) {
+				return tc.gone, nil, apierrors.NewNotFound(sliceResource, "main-wireguard-abcde")
+			})
+			var logs bytes.Buffer
+			o := gatewayOptions(client)
+			o.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+			require.NoError(t, NewWriter(o).Sync(context.Background(), nil))
+
+			var got []string
+			for line := range strings.Lines(logs.String()) {
+				var fields struct{ Msg, Slice string }
+				require.NoError(t, json.Unmarshal([]byte(line), &fields))
+				if fields.Slice == "main-wireguard-abcde" {
+					got = append(got, fields.Msg)
+				}
+			}
+			assert.Equal(t, tc.want, got)
 		})
 	}
 }
