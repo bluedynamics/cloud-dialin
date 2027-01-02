@@ -44,6 +44,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 	discoveryclient "k8s.io/client-go/kubernetes/typed/discovery/v1"
@@ -64,8 +65,9 @@ const (
 	// A slice is named by the start that wrote it (C45), here the test pod's.
 	acmeSlice  = "acme." + podName
 	otherSlice = "other." + podName
-	// gatewaySlice is the test pod's slice of the WireGuard Service.
-	gatewaySlice = "main-wireguard." + podName
+	// gatewaySlice is the slice of the WireGuard Service of a pod on
+	// workerNode: it is named by the node.
+	gatewaySlice = "main-wireguard." + workerNode
 	// sitePoll is how often the site tests look at the API and the status.
 	sitePoll = 50 * time.Millisecond
 )
@@ -104,15 +106,50 @@ func seedSlice(t *testing.T, client *fake.Clientset, site, node, pod, ip string)
 }
 
 // seedGatewaySlice creates the slice of the WireGuard Service for node, with
-// the endpoint ip, as the gateway pod named pod there would have written it.
-func seedGatewaySlice(t *testing.T, client *fake.Clientset, node, pod, ip string) {
+// the endpoint ip, as the gateway pod named pod there would have written it,
+// and returns it.
+func seedGatewaySlice(t *testing.T, client *fake.Clientset, node, pod, ip string) *discoveryv1.EndpointSlice {
 	t.Helper()
 	s := epslices.BuildGateway(epslices.Options{
 		Namespace: namespace, Gateway: gatewayName, Node: node, Identity: pod, PodIP: netip.MustParseAddr(ip),
 		GatewayPort: int32(gwSource.Port()),
 	})
+	s.UID = "node-slice-uid"
 	_, err := client.DiscoveryV1().EndpointSlices(namespace).Create(t.Context(), s, metav1.CreateOptions{})
 	require.NoError(t, err)
+	return s
+}
+
+// watchSlice records the events of the slice name until the test ends. The
+// function it returns gives the events so far. They begin with an ADDED one
+// for the slice as it is now; a slice that was absent for a moment has a
+// DELETED one.
+func watchSlice(t *testing.T, client *fake.Clientset, name string) (events func() []watch.EventType) {
+	t.Helper()
+	w, err := client.DiscoveryV1().EndpointSlices(namespace).Watch(t.Context(), metav1.ListOptions{})
+	require.NoError(t, err)
+	var mu sync.Mutex
+	seen := []watch.EventType{}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for ev := range w.ResultChan() {
+			if s, ok := ev.Object.(*discoveryv1.EndpointSlice); ok && s.Name == name {
+				mu.Lock()
+				seen = append(seen, ev.Type)
+				mu.Unlock()
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		w.Stop()
+		<-done
+	})
+	return func() []watch.EventType {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(seen)
+	}
 }
 
 // createLease creates the member Lease of node, held by the pod holder and
@@ -411,8 +448,8 @@ func TestDeadMembersSlicesAreDeleted(t *testing.T) {
 
 // A dead member's entry in the WireGuard Service stays: a pod whose node was
 // away for a while still carries tunnels when it is back, and without its
-// endpoint their UDP flows would be deleted. The next start on the node
-// deletes it.
+// endpoint their UDP flows would be deleted. The next start on the node takes
+// it over.
 func TestDeadMembersCleanupLeavesTheGatewaySlice(t *testing.T) {
 	b, _ := newAcmeBed(t)
 	createLease(t, b.client, "gone", "main-gateway-gone", time.Now())
@@ -422,7 +459,7 @@ func TestDeadMembersCleanupLeavesTheGatewaySlice(t *testing.T) {
 
 	require.Eventually(t, func() bool { return sliceGone(b.client, "acme.main-gateway-gone") }, 6*time.Second, sitePoll,
 		"the dead member's slice is still there")
-	assert.False(t, sliceGone(b.client, "main-wireguard.main-gateway-gone"))
+	assert.False(t, sliceGone(b.client, "main-wireguard.gone"))
 }
 
 // slowDeletes is a clientset whose DeleteCollection of slices waits delay
@@ -573,29 +610,37 @@ func sliceWritesFrom(client *fake.Clientset, name string, from int) []*discovery
 
 // A pod that restarts on a node has a new name, so the deletes of the other
 // pods, which judged its predecessor dead, never hit its fresh slices
-// (carry-over item 22, Review Focus 4).
+// (carry-over item 22, Review Focus 4). It has a new address too, which it
+// writes into the node's slice of the WireGuard Service in place.
 func TestRestartedPodKeepsItsSlices(t *testing.T) {
-	requireRestartKeepsSlices(t, "gw-old", "gw-new")
+	requireRestartKeepsSlices(t, "gw-old", "gw-new", "10.244.1.99", watch.Modified)
 }
 
 // A container restarted in place keeps the pod's name, but each start has an
 // identity of its own (the name plus a random suffix, see cmd/gateway), so
-// the deletes for its previous start never hit the slices of this one.
+// the deletes for its previous start never hit the slices of this one. The
+// pod keeps its address, at which the remotes reach it from its first moment,
+// so the node's slice of the WireGuard Service stays untouched, and with it the
+// remotes' flows.
 func TestRestartedContainerKeepsItsSlices(t *testing.T) {
-	requireRestartKeepsSlices(t, podName+"-1a2b3c", podName+"-4d5e6f")
+	requireRestartKeepsSlices(t, podName+"-1a2b3c", podName+"-4d5e6f", podIP.String())
 }
 
 // requireRestartKeepsSlices runs the identity current on worker-1, where
 // another pod judged previous dead, and requires that the other pod's
-// deletes for previous never touch the slice current writes.
-func requireRestartKeepsSlices(t *testing.T, previous, current string) {
+// deletes for previous never touch the slice current writes. previous had the
+// address previousIP. wireGuardEvents are what may happen to the node's slice
+// of the WireGuard Service, which current finds as previous left it.
+func requireRestartKeepsSlices(t *testing.T, previous, current, previousIP string,
+	wireGuardEvents ...watch.EventType) {
 	t.Helper()
 	b, acme := newAcmeBed(t)
 	slice := "acme." + current // each start names its slice itself (C45)
-	wireGuardSlice := "main-wireguard." + current
 	createLease(t, b.client, workerNode, previous, time.Now())
 	seedSlice(t, b.client, "acme", workerNode, previous, "10.244.1.99")
-	seedGatewaySlice(t, b.client, workerNode, previous, podIP.String())
+	found := seedGatewaySlice(t, b.client, workerNode, previous, previousIP)
+	require.Equal(t, gatewaySlice, found.Name)
+	events := watchSlice(t, b.client, gatewaySlice)
 	// Another pod, on worker-2, judges the member dead before current starts.
 	other := member.New(member.Options{
 		Client: b.client, Namespace: namespace, Gateway: gatewayName, Node: "worker-2", Identity: "gw-other",
@@ -620,9 +665,6 @@ func requireRestartKeepsSlices(t *testing.T, previous, current string) {
 		return err == nil && s.Labels[epslices.LabelPod] == current && sliceReady(b.client, slice)
 	}, 15*time.Second, sitePoll, "%s never wrote a ready slice of acme", current)
 	require.True(t, sliceGone(b.client, "acme."+previous), "the slice of %s is still there", previous)
-	require.True(t, sliceReady(b.client, wireGuardSlice), "%s has no slice of the WireGuard Service", current)
-	require.True(t, sliceGone(b.client, "main-wireguard."+previous),
-		"the slice of the WireGuard Service of %s is still there", previous)
 
 	// A pod whose reads lag, or whose delete run is slow, still acts on its
 	// judgment while current serves.
@@ -631,8 +673,14 @@ func requireRestartKeepsSlices(t *testing.T, previous, current string) {
 	require.Never(t, func() bool {
 		return sliceGone(b.client, slice) || sliceWrites(b.client, slice) != writes
 	}, 10*time.Second, sitePoll, "the slice of %s was deleted or had to be written again", current)
-	assert.False(t, sliceGone(b.client, wireGuardSlice))
-	assert.Equal(t, 1, sliceWrites(b.client, wireGuardSlice), "the slice of the WireGuard Service was written again")
+	assert.Equal(t, append([]watch.EventType{watch.Added}, wireGuardEvents...), events(),
+		"what happened to the slice of the WireGuard Service")
+	kept, err := getSlice(b.client, gatewaySlice)
+	require.NoError(t, err)
+	assert.Equal(t, []string{podIP.String()}, kept.Endpoints[0].Addresses)
+	if len(wireGuardEvents) == 0 {
+		assert.Equal(t, found, kept, "the same slice, with its UID")
+	}
 	assert.Greater(t, deletes.Load(), int64(10), "the other pod's deletes did not run; the test proves nothing")
 }
 

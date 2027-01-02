@@ -582,8 +582,8 @@ func TestDeletePodRemovesOldNamedSlices(t *testing.T) {
 }
 
 // gatewaySlice is the name of the slice of the WireGuard Service that the
-// writer of gatewayOptions keeps.
-const gatewaySlice = "main-wireguard.gw-new"
+// writer of gatewayOptions keeps: the node's.
+const gatewaySlice = "main-wireguard.worker-1"
 
 // gatewayOptions is testOptions with a slice of the WireGuard Service.
 func gatewayOptions(c *fake.Clientset) Options {
@@ -596,11 +596,19 @@ func gatewayOptions(c *fake.Clientset) Options {
 }
 
 // seedGateway creates the slice of the WireGuard Service as the pod that o
-// describes would have written it.
-func seedGateway(t *testing.T, c *fake.Clientset, o Options) {
+// describes would have written it, changed by change when it is not nil, and
+// returns it.
+func seedGateway(t *testing.T, c *fake.Clientset, o Options,
+	change func(*discoveryv1.EndpointSlice)) *discoveryv1.EndpointSlice {
 	t.Helper()
 	o.GatewayPort = 51820
-	createSlice(t, c, BuildGateway(o))
+	s := BuildGateway(o)
+	s.UID, s.ResourceVersion = "node-slice-uid", "7"
+	if change != nil {
+		change(s)
+	}
+	createSlice(t, c, s)
+	return s
 }
 
 func createSlice(t *testing.T, c *fake.Clientset, s *discoveryv1.EndpointSlice) {
@@ -642,7 +650,7 @@ func calls(c *fake.Clientset) []string {
 		switch a := a.(type) {
 		case k8stesting.CreateAction: // an update too
 			call += " " + a.GetObject().(*discoveryv1.EndpointSlice).Name
-		case k8stesting.DeleteAction:
+		case k8stesting.GetAction: // a delete too
 			call += " " + a.GetName()
 		}
 		out = append(out, call)
@@ -653,7 +661,7 @@ func calls(c *fake.Clientset) []string {
 func TestBuildGateway(t *testing.T) {
 	o := gatewayOptions(newClient())
 	s := BuildGateway(o)
-	assert.Equal(t, "main-wireguard.gw-new", s.Name)
+	assert.Equal(t, "main-wireguard.worker-1", s.Name, "named by the node, so the next start there finds it")
 	assert.Equal(t, testNS, s.Namespace)
 	// Without the pod label, which the deletes of a leaving or dead pod's
 	// slices select, and without a site.
@@ -680,39 +688,94 @@ func TestBuildGateway(t *testing.T) {
 	assert.Empty(t, s.OwnerReferences)
 	assert.Nil(t, s.Endpoints[0].Zone)
 	assert.Equal(t, LabelValue(o.Node), s.Labels[LabelNode])
+	assert.Equal(t, "main-wireguard."+o.Node, s.Name)
 	assert.Equal(t, o.Node, *s.Endpoints[0].NodeName, "the endpoint keeps the full node name")
 }
 
-// The first Sync deletes what an earlier start on the node left, also its
-// slice of the WireGuard Service, before it writes its own one, and that
-// before any site's: with a container restarted in place both starts have one
-// address, which may never be in two slices of a Service.
+// The first Sync on a node without a slice of the WireGuard Service creates
+// it, after it deleted the site slices an earlier start left and before it
+// writes its own.
 func TestFirstSyncWritesTheGatewaySliceFirst(t *testing.T) {
 	client := newClient()
-	old := podOptions(client, "worker-1", "gw-old", "10.244.1.7")
-	seedGateway(t, client, old)
-	seed(t, client, old, "acme", true)
+	seed(t, client, podOptions(client, "worker-1", "gw-old", "10.244.1.7"), "acme", true)
 	seedStrangers(t, client)
-	seedGateway(t, client, podOptions(client, "worker-2", "gw-2", "10.244.1.50"))
+	seedGateway(t, client, podOptions(client, "worker-2", "gw-2", "10.244.1.50"), nil)
 	otherGateway := podOptions(client, "worker-1", "gw-old", "10.244.1.99")
 	otherGateway.Gateway = "other"
-	seedGateway(t, client, otherGateway)
+	seedGateway(t, client, otherGateway, nil)
 	client.ClearActions()
 
 	w := NewWriter(gatewayOptions(client))
 	require.NoError(t, w.Sync(context.Background(), []Desired{acme(true), beta()}))
 
 	assert.Equal(t, []string{
-		"delete-collection", "list", "create " + gatewaySlice, "create acme.gw-new", "create beta.gw-new",
+		"delete-collection", "list", "get " + gatewaySlice,
+		"create " + gatewaySlice, "create acme.gw-new", "create beta.gw-new",
 	}, calls(client))
-	for _, name := range []string{"main-wireguard.gw-old", "acme.gw-old"} {
+	_, err := getSlice(t, client, "acme.gw-old")
+	assert.True(t, apierrors.IsNotFound(err))
+	requireAddress(t, client, gatewaySlice, "10.244.1.7")
+	requireStrangers(t, client)
+	requireAddress(t, client, "main-wireguard.worker-2", "10.244.1.50")
+	requireAddress(t, client, "other-wireguard.worker-1", "10.244.1.99")
+}
+
+// A container that restarts in place has the address of the start before it,
+// and the remotes' datagrams reach it from its first moment. Its first Sync
+// neither writes nor deletes the slice of the WireGuard Service it finds: were
+// the endpoint away for a moment, kube-proxy could delete the flows.
+func TestFirstSyncKeepsTheNodesGatewaySlice(t *testing.T) {
+	client := newClient()
+	old := gatewayOptions(client)
+	old.Identity = "gw-old"
+	found := seedGateway(t, client, old, nil)
+	seed(t, client, old, "acme", true)
+	seed(t, client, old, "ghost", true)
+	client.ClearActions()
+
+	w := NewWriter(gatewayOptions(client))
+	require.NoError(t, w.Sync(context.Background(), []Desired{acme(true)}))
+
+	assert.Equal(t, []string{"delete-collection", "list", "get " + gatewaySlice, "create acme.gw-new"}, calls(client))
+	kept, err := getSlice(t, client, gatewaySlice)
+	require.NoError(t, err)
+	assert.Equal(t, found, kept)
+	for _, name := range []string{"acme.gw-old", "ghost.gw-old"} {
 		_, err := getSlice(t, client, name)
 		assert.True(t, apierrors.IsNotFound(err), name)
 	}
-	requireAddress(t, client, gatewaySlice, "10.244.1.7")
-	requireStrangers(t, client)
-	requireAddress(t, client, "main-wireguard.gw-2", "10.244.1.50")
-	requireAddress(t, client, "other-wireguard.gw-old", "10.244.1.99")
+}
+
+// A slice of the node that says something else, as the one of a crashed pod
+// with another address does, becomes the pod's with one update of the version
+// the writer read. It is never absent.
+func TestFirstSyncUpdatesTheNodesGatewaySliceInPlace(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*discoveryv1.EndpointSlice)
+	}{
+		{"another address", func(s *discoveryv1.EndpointSlice) { s.Endpoints[0].Addresses = []string{"10.244.1.99"} }},
+		{"another owner", func(s *discoveryv1.EndpointSlice) { s.OwnerReferences[0].UID = "former-uid" }},
+		{"other labels", func(s *discoveryv1.EndpointSlice) { delete(s.Labels, LabelNode) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := newClient()
+			o := gatewayOptions(client)
+			seedGateway(t, client, o, tc.change)
+			client.ClearActions()
+
+			require.NoError(t, NewWriter(o).Sync(context.Background(), []Desired{acme(true)}))
+
+			assert.Equal(t, []string{
+				"delete-collection", "list", "get " + gatewaySlice, "update " + gatewaySlice, "create acme.gw-new",
+			}, calls(client))
+			got, err := getSlice(t, client, gatewaySlice)
+			require.NoError(t, err)
+			want := BuildGateway(o)
+			want.ResourceVersion = "7" // as sent: the fake keeps it
+			assert.Equal(t, want, got)
+		})
+	}
 }
 
 // The slice stays as it was written while the sites come and go.
@@ -748,6 +811,17 @@ func TestResyncRestoresTheGatewaySlice(t *testing.T) {
 	w.Resync()
 	require.NoError(t, w.Sync(ctx, nil))
 	requireAddress(t, client, gatewaySlice, "10.244.1.7")
+
+	// Without its node label the list does not find the slice, but it is there.
+	s, err := getSlice(t, client, gatewaySlice)
+	require.NoError(t, err)
+	delete(s.Labels, LabelNode)
+	_, err = client.DiscoveryV1().EndpointSlices(testNS).Update(ctx, s, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	client.ClearActions()
+	w.Resync()
+	require.NoError(t, w.Sync(ctx, nil))
+	assert.Equal(t, []string{"list", "get " + gatewaySlice, "update " + gatewaySlice}, calls(client))
 }
 
 // The deletes by the pod's identity, the drain's own and the one of another
@@ -768,6 +842,8 @@ func TestDeletesByPodLeaveTheGatewaySlice(t *testing.T) {
 	requireAddress(t, client, gatewaySlice, "10.244.1.7")
 }
 
+// The writer deletes the slice it wrote, in the version it read: the pod that
+// follows on the node may write the slice between the two calls.
 func TestDeleteGateway(t *testing.T) {
 	client := newClient()
 	w := NewWriter(gatewayOptions(client))
@@ -775,43 +851,100 @@ func TestDeleteGateway(t *testing.T) {
 	require.NoError(t, w.DeleteGateway(ctx), "before the first Sync there is none")
 	require.NoError(t, w.Sync(ctx, []Desired{acme(true)}))
 	require.NoError(t, w.DeleteAll(ctx))
+	s, err := getSlice(t, client, gatewaySlice)
+	require.NoError(t, err)
+	s.ResourceVersion = "8"
+	_, err = client.DiscoveryV1().EndpointSlices(testNS).Update(ctx, s, metav1.UpdateOptions{})
+	require.NoError(t, err)
 
-	refuse := true
-	client.PrependReactor("delete", "endpointslices", func(k8stesting.Action) (bool, runtime.Object, error) {
-		if refuse {
-			return true, nil, errors.New("api refuses")
-		}
-		return false, nil, nil
-	})
-	require.ErrorContains(t, w.DeleteGateway(ctx), "api refuses")
-
-	refuse = false
 	client.ClearActions()
 	require.NoError(t, w.DeleteGateway(ctx))
-	assert.Equal(t, []string{"delete " + gatewaySlice}, calls(client))
-	_, err := getSlice(t, client, gatewaySlice)
+	require.Equal(t, []string{"get " + gatewaySlice, "delete " + gatewaySlice}, calls(client))
+	sent := client.Actions()[1].(k8stesting.DeleteAction).GetDeleteOptions().Preconditions
+	require.NotNil(t, sent)
+	assert.Equal(t, new("8"), sent.ResourceVersion)
+	_, err = getSlice(t, client, gatewaySlice)
 	assert.True(t, apierrors.IsNotFound(err))
 	require.NoError(t, w.DeleteGateway(ctx), "one that is gone is no error")
 }
 
+// A pod that ends late leaves the slice of the pod that followed it on the
+// node.
+func TestDeleteGatewayLeavesAnotherPodsSlice(t *testing.T) {
+	client := newClient()
+	w := NewWriter(gatewayOptions(client))
+	ctx := context.Background()
+	require.NoError(t, w.Sync(ctx, nil))
+	require.NoError(t, client.DiscoveryV1().EndpointSlices(testNS).Delete(ctx, gatewaySlice, metav1.DeleteOptions{}))
+	theirs := seedGateway(t, client, podOptions(client, "worker-1", "gw-next", "10.244.1.8"), nil)
+
+	client.ClearActions()
+	require.NoError(t, w.DeleteGateway(ctx))
+	assert.Equal(t, []string{"get " + gatewaySlice}, calls(client))
+	got, err := getSlice(t, client, gatewaySlice)
+	require.NoError(t, err)
+	assert.Equal(t, theirs, got)
+}
+
+func TestDeleteGatewayErrors(t *testing.T) {
+	refused := errors.New("api refuses")
+	for _, tc := range []struct {
+		name, verb string // the call that fails
+		err, want  error
+		log        string
+	}{
+		{"the slice changed since the read", "delete", apierrors.NewConflict(sliceResource, gatewaySlice, refused), nil,
+			`"level":"INFO","msg":"left the endpoint slice, which another start has written"`},
+		{"the slice went since the read", "delete", apierrors.NewNotFound(sliceResource, gatewaySlice), nil, ""},
+		{"the delete fails", "delete", refused, refused, `"level":"WARN"`},
+		{"the read fails", "get", refused, refused, `"level":"WARN"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := newClient()
+			o := gatewayOptions(client)
+			var logs bytes.Buffer
+			o.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+			w := NewWriter(o)
+			require.NoError(t, w.Sync(context.Background(), nil))
+			client.PrependReactor(tc.verb, "endpointslices", func(k8stesting.Action) (bool, runtime.Object, error) {
+				return true, nil, tc.err
+			})
+
+			logs.Reset()
+			require.ErrorIs(t, w.DeleteGateway(context.Background()), tc.want)
+			if tc.log == "" {
+				assert.Empty(t, logs.String())
+			} else {
+				assert.Contains(t, logs.String(), tc.log)
+			}
+		})
+	}
+}
+
 // Without a port the writer neither writes nor deletes a slice of the
-// WireGuard Service, and leaves the slices of others.
+// WireGuard Service, also not one that it reads with the node's other slices,
+// and leaves the slices of others.
 func TestNoGatewayPortNoGatewaySlice(t *testing.T) {
 	client := newClient()
 	foreign := foreignSlice("main-wireguard-abcde", "main-wireguard", [2]string{"worker-1", "10.244.1.7"})
 	createSlice(t, client, foreign)
 	o := gatewayOptions(client)
+	nodes := seedGateway(t, client, o, nil)
 	o.GatewayPort = 0
 	w := NewWriter(o)
 	ctx := context.Background()
 
 	client.ClearActions()
 	require.NoError(t, w.Sync(ctx, []Desired{acme(true)}))
+	w.Resync()
+	require.NoError(t, w.Sync(ctx, []Desired{acme(true)}))
 	require.NoError(t, w.DeleteGateway(ctx))
-	assert.Equal(t, []string{"delete-collection", "create acme.gw-new"}, calls(client))
-	got, err := getSlice(t, client, foreign.Name)
-	require.NoError(t, err)
-	assert.Equal(t, foreign, got)
+	assert.Equal(t, []string{"delete-collection", "create acme.gw-new", "list"}, calls(client))
+	for _, want := range []*discoveryv1.EndpointSlice{foreign, nodes} {
+		got, err := getSlice(t, client, want.Name)
+		require.NoError(t, err)
+		assert.Equal(t, want, got)
+	}
 }
 
 // The control plane's slices of the WireGuard Service name the node's pod
@@ -839,20 +972,20 @@ func TestFirstSyncTakesTheNodesEndpointOver(t *testing.T) {
 	for _, s := range append([]*discoveryv1.EndpointSlice{shared, mine, unlabelled, empty}, untouched...) {
 		createSlice(t, client, s)
 	}
-	seedGateway(t, client, podOptions(client, "worker-2", "gw-2", "10.244.1.50"))
+	seedGateway(t, client, podOptions(client, "worker-2", "gw-2", "10.244.1.50"), nil)
 	client.ClearActions()
 
 	w := NewWriter(gatewayOptions(client))
 	require.NoError(t, w.Sync(context.Background(), []Desired{acme(true)}))
 
 	got := calls(client)
-	require.Len(t, got, 8)
+	require.Len(t, got, 9)
 	assert.Equal(t, []string{"delete-collection", "list"}, got[:2])
 	assert.ElementsMatch(t, []string{
 		"update main-wireguard-shared", "delete main-wireguard-mine", "delete main-wireguard-unlabelled",
 		"delete main-wireguard-empty",
 	}, got[2:6])
-	assert.Equal(t, []string{"create " + gatewaySlice, "create acme.gw-new"}, got[6:])
+	assert.Equal(t, []string{"get " + gatewaySlice, "create " + gatewaySlice, "create acme.gw-new"}, got[6:])
 
 	left, err := getSlice(t, client, shared.Name)
 	require.NoError(t, err)
@@ -868,7 +1001,7 @@ func TestFirstSyncTakesTheNodesEndpointOver(t *testing.T) {
 		require.NoError(t, err, s.Name)
 		assert.Equal(t, s, got)
 	}
-	requireAddress(t, client, "main-wireguard.gw-2", "10.244.1.50")
+	requireAddress(t, client, "main-wireguard.worker-2", "10.244.1.50")
 }
 
 // While a step before the first write fails, the writer writes nothing, and
@@ -897,6 +1030,9 @@ func TestFailedTakeOverWritesNothing(t *testing.T) {
 		{"the delete", "delete", conflict, shared[:1],
 			[]string{"delete-collection", "list", "delete main-wireguard-abcde"},
 			[]string{"delete-collection", "list", "delete main-wireguard-abcde"}},
+		{"the read of the node's slice", "get", errors.New("api refuses"), nil,
+			[]string{"delete-collection", "list", "delete main-wireguard-abcde", "get " + gatewaySlice},
+			[]string{"delete-collection", "list"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client := newClient()
@@ -915,7 +1051,8 @@ func TestFailedTakeOverWritesNothing(t *testing.T) {
 			failing = false
 			client.ClearActions()
 			require.NoError(t, w.Sync(ctx, []Desired{acme(true)}))
-			assert.Equal(t, append(tc.retried, "create "+gatewaySlice, "create acme.gw-new"), calls(client))
+			assert.Equal(t, append(tc.retried, "get "+gatewaySlice, "create "+gatewaySlice, "create acme.gw-new"),
+				calls(client))
 		})
 	}
 }

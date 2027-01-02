@@ -79,7 +79,7 @@ type Options struct {
 	Namespace string
 	Gateway   string
 	Node      string
-	Identity  string // the identity of this start of the pod, which its slices carry in LabelPod
+	Identity  string // the identity of this start of the pod, which its site slices carry in LabelPod
 	Zone      string // "" when the node has no zone label
 	PodIP     netip.Addr
 	// GatewayPort is the UDP port of the pod's WireGuard device. With 0 the
@@ -94,14 +94,18 @@ type Options struct {
 // GatewayServiceName is the name of the gateway's WireGuard Service.
 func GatewayServiceName(gateway string) string { return gateway + "-wireguard" }
 
-// Name returns the slice name "<serviceName>.<identity>". A service name is a
-// DNS-1035 label and cannot contain a dot, so two pairs never share a name. The
-// identity is that of one start of a pod, so two starts of a pod on one node
-// never share a name either, and a DeleteCollection that listed one start's
-// slices cannot delete the next start's (K11). A name has at most 127
-// characters; one above 253 is cut and ends in a hash of the full name.
-func Name(serviceName, identity string) string {
-	full := serviceName + "." + identity
+// Name returns the slice name "<serviceName>.<writer>". A service name is a
+// DNS-1035 label and cannot contain a dot, so two pairs never share a name.
+//
+// A site's slice has the identity of one start of a pod as its writer, so two
+// starts of a pod on one node never share a name either, and a
+// DeleteCollection that listed one start's slices cannot delete the next
+// start's (K11). Such a name has at most 127 characters. The slice of the
+// WireGuard Service has the node, so that the next start there finds it and
+// takes it over in place. A name above 253 characters is cut and ends in a hash
+// of the full name.
+func Name(serviceName, writer string) string {
+	full := serviceName + "." + writer
 	if len(full) <= maxNameLength {
 		return full
 	}
@@ -151,9 +155,10 @@ func Build(d Desired, o Options) *discoveryv1.EndpointSlice {
 // BuildGateway returns the pod's slice of the gateway's WireGuard Service: the
 // pod with the device's UDP port, always ready and serving. kube-proxy deletes
 // the UDP flows of an endpoint that does not serve, and with them the pod's
-// tunnels, so the slice must not follow the pod's readiness. It has no
-// LabelPod: it stays while the pod drains, and when other pods judge the pod
-// dead, whose node may come back with its tunnels.
+// tunnels, so the slice must not follow the pod's readiness. It is named by the
+// node and has no LabelPod: it stays while the pod drains, when other pods
+// judge the pod dead, whose node may come back with its tunnels, and when the
+// next start on the node takes it over.
 func BuildGateway(o Options) *discoveryv1.EndpointSlice {
 	service := GatewayServiceName(o.Gateway)
 	var owners []metav1.OwnerReference
@@ -161,7 +166,7 @@ func BuildGateway(o Options) *discoveryv1.EndpointSlice {
 		owners = []metav1.OwnerReference{*o.Owner}
 	}
 	return &discoveryv1.EndpointSlice{
-		Name:            Name(service, o.Identity),
+		Name:            Name(service, o.Node),
 		Namespace:       o.Namespace,
 		OwnerReferences: owners,
 		Labels: map[string]string{
@@ -209,11 +214,12 @@ type Writer struct {
 	remembered map[string]*discoveryv1.EndpointSlice // by slice name; what the API last returned
 }
 
-// NewWriter returns a Writer. The first Sync deletes every slice of the
+// NewWriter returns a Writer. The first Sync deletes every site slice of the
 // gateway labelled with this node, in one DeleteCollection, before it
 // creates any: a crashed predecessor on the node may have left them. With a
-// GatewayPort it then also takes over the node's endpoint in the WireGuard
-// Service, see takeOver.
+// GatewayPort it then takes over the node's endpoint in the WireGuard Service
+// from other writers, see takeOver, and the slice of it that an earlier start
+// on the node left, see readGateway.
 func NewWriter(o Options) *Writer {
 	if o.Logger == nil {
 		o.Logger = slog.Default()
@@ -242,7 +248,8 @@ func selector(o Options, key, name string) metav1.ListOptions {
 // Sync makes the API match desired for this node, and the slice of the
 // WireGuard Service first, when it has one. It returns the joined errors of the
 // slices that failed; one failure does not stop the others. When a step before
-// the first write fails it writes none, and the next Sync starts over.
+// the first write fails it writes none, and the next Sync starts over. It
+// never deletes a slice of the WireGuard Service.
 func (w *Writer) Sync(ctx context.Context, desired []Desired) error {
 	if !w.cleared {
 		// The first Sync writes every slice afresh; a Resync asked for
@@ -252,6 +259,9 @@ func (w *Writer) Sync(ctx context.Context, desired []Desired) error {
 			return err
 		}
 		if err := w.takeOver(ctx); err != nil {
+			return err
+		}
+		if err := w.readGateway(ctx); err != nil {
 			return err
 		}
 		w.cleared = true
@@ -276,7 +286,9 @@ func (w *Writer) Sync(ctx context.Context, desired []Desired) error {
 		put(Build(d, w.opts))
 	}
 	for name, old := range w.remembered {
-		if want[name] {
+		// A writer without a GatewayPort also meets the node's slice of the
+		// WireGuard Service, among the slices load found.
+		if _, ofSite := old.Labels[LabelSite]; want[name] || !ofSite {
 			continue
 		}
 		if err := w.remove(ctx, old); err != nil {
@@ -286,16 +298,20 @@ func (w *Writer) Sync(ctx context.Context, desired []Desired) error {
 	return errors.Join(errs...)
 }
 
-// clearNode deletes every slice of the gateway labelled with this node, in
-// one call, and starts with nothing remembered.
+// clearNode deletes every slice of the gateway labelled with this node and with
+// a site, in one call, and starts with nothing remembered. The node's slice of
+// the WireGuard Service has no site and stays: were it away until the pod's
+// first write, kube-proxy could delete the flows of the remotes that reach a
+// container restarted in place at its old address.
 func (w *Writer) clearNode(ctx context.Context) error {
-	err := w.opts.slices().DeleteCollection(ctx, metav1.DeleteOptions{}, selector(w.opts, LabelNode, w.opts.Node))
-	if err != nil {
-		w.opts.Logger.Warn("delete the node's endpoint slices failed", "node", w.opts.Node, "error", err)
+	ofSites := selector(w.opts, LabelNode, w.opts.Node)
+	ofSites.LabelSelector += "," + LabelSite
+	if err := w.opts.slices().DeleteCollection(ctx, metav1.DeleteOptions{}, ofSites); err != nil {
+		w.opts.Logger.Warn("delete the node's site endpoint slices failed", "node", w.opts.Node, "error", err)
 		return err
 	}
 	w.remembered = map[string]*discoveryv1.EndpointSlice{}
-	w.opts.Logger.Info("deleted the node's endpoint slices before writing its own", "node", w.opts.Node)
+	w.opts.Logger.Info("deleted the node's site endpoint slices before writing its own", "node", w.opts.Node)
 	return nil
 }
 
@@ -359,6 +375,25 @@ func (w *Writer) removeNode(ctx context.Context, s *discoveryv1.EndpointSlice) (
 	return err == nil, err
 }
 
+// readGateway reads the node's slice of the WireGuard Service by its name and
+// remembers it, so that the next write leaves it when it says what the pod
+// would write, and updates it in place when it does not. There may be none.
+func (w *Writer) readGateway(ctx context.Context) error {
+	if w.opts.GatewayPort == 0 {
+		return nil
+	}
+	own := BuildGateway(w.opts)
+	s, err := w.opts.slices().Get(ctx, own.Name, metav1.GetOptions{})
+	switch {
+	case err == nil:
+		w.remembered[s.Name] = s
+	case !apierrors.IsNotFound(err):
+		w.sliceLog(own).Warn("read endpoint slice failed", "error", err)
+		return err
+	}
+	return nil
+}
+
 // load replaces the remembered state with the slices the API holds for this
 // node, so that the next writes update or delete them.
 func (w *Writer) load(ctx context.Context) error {
@@ -370,6 +405,10 @@ func (w *Writer) load(ctx context.Context) error {
 	w.remembered = make(map[string]*discoveryv1.EndpointSlice, len(list.Items))
 	for i := range list.Items {
 		w.remembered[list.Items[i].Name] = &list.Items[i]
+	}
+	if _, ok := w.remembered[BuildGateway(w.opts).Name]; !ok {
+		// Gone, or without the labels that the list selects by.
+		return w.readGateway(ctx)
 	}
 	return nil
 }
@@ -454,14 +493,45 @@ func (w *Writer) DeleteAll(ctx context.Context) error {
 	return err
 }
 
-// DeleteGateway deletes the pod's slice of the WireGuard Service; one that is
-// gone is no error. The drain calls it last, when the tunnels have served their
-// last connection.
+// DeleteGateway deletes the node's slice of the WireGuard Service while it
+// names this pod's address. The drain calls it last, when the tunnels have
+// served their last connection. A pod that ends late must not delete the slice
+// of the pod that followed it on the node, so the delete names the version that
+// was read. A slice that is gone or another pod's is no error.
 func (w *Writer) DeleteGateway(ctx context.Context) error {
 	if w.opts.GatewayPort == 0 {
 		return nil
 	}
-	return w.remove(ctx, BuildGateway(w.opts))
+	own := BuildGateway(w.opts)
+	log := w.sliceLog(own)
+	s, err := w.opts.slices().Get(ctx, own.Name, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		log.Warn("read endpoint slice failed", "error", err)
+		return err
+	}
+	if !slices.ContainsFunc(s.Endpoints, func(e discoveryv1.Endpoint) bool {
+		return slices.Contains(e.Addresses, w.opts.PodIP.String())
+	}) {
+		log.Info("left the endpoint slice, which does not name this pod")
+		return nil
+	}
+	err = w.opts.slices().Delete(ctx, s.Name, metav1.DeleteOptions{
+		Preconditions: &metav1.Preconditions{ResourceVersion: &s.ResourceVersion},
+	})
+	switch {
+	case err == nil:
+		log.Info("deleted endpoint slice")
+	case apierrors.IsConflict(err):
+		log.Info("left the endpoint slice, which another start has written")
+	case !apierrors.IsNotFound(err):
+		log.Warn("delete endpoint slice failed", "error", err)
+		return err
+	}
+	delete(w.remembered, s.Name)
+	return nil
 }
 
 // DeletePod deletes the gateway's slices labelled with pod, in one DeleteCollection.

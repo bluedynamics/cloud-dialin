@@ -69,10 +69,11 @@ type drainParts struct {
 //  3. the proxy refuses new connections and waits up to DrainTimeout for the
 //     running ones, then closes the rest;
 //  4. the held peers are counted as released for the shutdown, the address
-//     state is saved one last time, and the pod's slice of the WireGuard
-//     Service is deleted, both within lastStepTimeout. Until here that slice
-//     stays as it is: the tunnels carry the running connections, and a data
-//     plane may delete the UDP flows of an endpoint that leaves.
+//     state is saved one last time, and the node's slice of the WireGuard
+//     Service is deleted while it names this pod, both within
+//     lastStepTimeout. Until here that slice stays as it is: the tunnels carry
+//     the running connections, and a data plane may delete the UDP flows of an
+//     endpoint that leaves.
 //
 // The fifth step, stopping the loops and closing the device, is Run's: the
 // loops that work through the drain run on a context that Run's context does
@@ -105,7 +106,7 @@ func (g *Gateway) drain(d drainParts) {
 		g.lastSave(ctx, d.tracker, d.prober, d.listed, d.saveFrom)
 	}
 	// The writer logs a failure. A slice left behind names an address on this
-	// node only, and the next start on the node deletes it.
+	// node only, and the next start on the node takes it over.
 	_ = d.writer.DeleteGateway(ctx)
 }
 

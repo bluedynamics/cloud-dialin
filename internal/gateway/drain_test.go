@@ -350,13 +350,14 @@ func TestDrainBeforeTheTakeoverEndsDeletesTheGatewaySlice(t *testing.T) {
 	// The listed peer's remote never runs.
 	store := &memStore{state: tb.pendingState(time.Now().Add(-10 * time.Second))}
 	g := run(t, tb.options(store))
-	require.Eventually(t, func() bool { return !sliceGone(tb.client, gatewaySlice) }, time.Second, poll,
+	slice := "main-wireguard." + nodeName
+	require.Eventually(t, func() bool { return !sliceGone(tb.client, slice) }, time.Second, poll,
 		"no slice of the WireGuard Service")
 	require.False(t, g.status().Takeover.Done)
 
 	g.stop(t)
 	require.Empty(t, store.savedStates(), "the state loop ran; the test proves nothing")
-	assert.True(t, sliceGone(tb.client, gatewaySlice))
+	assert.True(t, sliceGone(tb.client, slice))
 }
 
 // hangingStore is a memStore whose Saves hang until their context ends, once

@@ -167,20 +167,22 @@ func TestContainerRestartInPlace(t *testing.T) {
 }
 
 // TestTwoSlicesForOnePod documents how each datapath treats two slices that
-// name one pod. The code never leaves two slices for one pod (a start deletes
-// its node's slices before it writes, C46, and TestContainerRestartInPlace
-// pins that no poll sees two), so this test only records the datapath's
-// behaviour; on Cilium a duplicate that goes away takes the pod out of the
-// Service. It adds a copy of worker-1's slice of acme, named
-// "acme.e2e-copy", that neither the pods nor the controller own, so that two
-// slices name one pod (C46). For 20 s of calls every 100 ms none fails; remote
-// A's share is logged against its share in the 20 s before the copy (a
-// datapath that does not merge the two slices gives worker-1's pod double
-// weight). With the copy deleted, every call of 10 s succeeds. With
-// kube-proxy remote A keeps at least 20% of the calls; on Cilium its share is
-// only logged, because Cilium drops the endpoint with the copy. Cilium tracks
-// that as a bug, https://github.com/cilium/cilium/issues/49077; once it is
-// fixed, the bound can hold on Cilium as well.
+// name one pod. The code never leaves two slices of a site for one pod (a
+// start deletes its node's site slices before it writes, C46, and
+// TestContainerRestartInPlace pins that no poll sees two), nor two of the
+// WireGuard Service (each start takes the node's one slice over in place), so
+// this test only records the datapath's behaviour; on Cilium a duplicate that
+// goes away takes the pod out of the Service. It adds a copy of worker-1's
+// slice of acme, named "acme.e2e-copy", that neither the pods nor the
+// controller own, so that two slices name one pod (C46). For 20 s of calls
+// every 100 ms none fails; remote A's share is logged against its share in the
+// 20 s before the copy (a datapath that does not merge the two slices gives
+// worker-1's pod double weight). With the copy deleted, every call of 10 s
+// succeeds. With kube-proxy remote A keeps at least 20% of the calls; on
+// Cilium its share is only logged, because Cilium drops the endpoint with the
+// copy. Cilium tracks that as a bug,
+// https://github.com/cilium/cilium/issues/49077; once it is fixed, the bound
+// can hold on Cilium as well.
 func TestTwoSlicesForOnePod(t *testing.T) {
 	h := setup(t)
 	defer h.dumpIfFailed(t)

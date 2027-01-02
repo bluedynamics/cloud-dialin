@@ -26,7 +26,7 @@ import (
 
 const (
 	// LabelNode names the node of the pod that wrote a slice, so a starting
-	// pod can delete its crashed predecessor's slices with one call (C20).
+	// pod can delete its crashed predecessor's site slices with one call (C20).
 	LabelNode = "dialin.bluedynamics.eu/node"
 	// LabelPod holds the identity of the pod start that wrote a slice: the
 	// pod's name with a suffix of its own per start. So the slices of a dead
