@@ -138,7 +138,8 @@ The calls and the facts are those of the [plan of the two remedies](2027-01-01-p
   That is reasoned; no run showed it.
 - **What else the control plane does with the `Endpoints` object** (K51) is read and was not run.
   It writes a mirrored slice again when somebody changes or deletes it, and it deletes a slice that it has already mirrored when the object gets the label.
-  It writes an `Endpoints` object that is deleted while the Service has a selector again at once, and it deletes the object with the Service.
+  It writes an `Endpoints` object again at once when somebody deletes it while the Service has a selector.
+  It deletes the object with the Service.
   The gate ran [the other parts of K51](../milestones/2026-12-m4c-findings.md#the-mirrored-slice-without-the-product) without the product, and the same setup would show these.
 - **The returning node has not run with the two remedies on Cilium.**
   The gate ran `make test-e2e` and `make test-stickiness` with them on both CNIs, and `make test-controller-memory` on kindnet.

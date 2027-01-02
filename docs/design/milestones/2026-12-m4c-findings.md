@@ -1572,8 +1572,10 @@ measure: loss=47s settle_after=9s recovery_after_heal=3s holders=worker-1 failed
 | Packet loss: acme answers through remote A after the heal | 74.1 s | 2.1 s | 3.1 s | 4.1 s | 3.2 to 77.1 s |
 | Packet loss: failed calls | 4, within 7 s | 4, within 6 s | 4, within 7 s | 4, within 7 s | 3 to 7 |
 
-On kindnet every value is inside the range on record there.
+On kindnet every value of the table is inside the range on record there.
 On Cilium two are below the two earlier runs there: the interface restart cost 3 calls, where those had 6 and 9, and the recovery after the heal took 3.1 s, where those had 5.1 and 4.1 s.
+One is above the only earlier value there: the caller's node dropped the pod 0.5 s after the slice's change (384 to 486 ms), where the gate of December 2026 had 0.2 s (142 to 220 ms).
+The same step took 0.1 to 0.5 s in this gate's `make test-e2e` on Cilium, and its bound is 3 s.
 The 74.1 s on kindnet are the fourth recovery above 73 s on record.
 In each of these four runs 3 packets of 180 bytes in all were dropped on the way to the node during the loss, and in the six runs with a recovery of up to 10.1 s it was 6 to 12 packets.
 The logs show no more than that, as before, and the cause was not looked for.
@@ -1596,14 +1598,18 @@ Twice this peak is 132.8 MiB, so the rule that set the limit of 192Mi still give
 Four numbers are above every run of this test on record: the time of the creation, the largest peak, the peak of the restart and the time until the new controller leads.
 What is known about them:
 
-- The controller had accepted the last site 2.0 s after the last create.
-  So the 101.8 s went into the test's creates, which it sends one after another, and not into the wait for the controller.
+- The 101.8 s went into the 500 creates, which the test sends one after another, and not into the wait after the last create: the controller had accepted the last site 2.0 s after it.
+- The controller's own work is inside the 101.8 s.
+  The API server passes every create of a site through the controller's validating webhook, which reads the gateway, lists all sites of the namespace and reads a Service, each from the API server and not from a cache.
+  While the webhook does not answer, the test tries the create again every 2 s.
+  That is read in the code.
+  The log shows neither how long the webhook took nor whether a create was tried again, because the test logs no retry.
 - In the six runs too, the three with a creation of more than 60 s had peaks of 64.9 MB and more, and two of the three faster runs stayed below 57 MB.
 - The gateway of this test has no node, and its UDP Service never had a selector.
   So the controller wrote the Service once without a wait and read no `Endpoints` object; that is read in the code.
 
 Whether the remedies add to the peak is not determined: it is one run, and nothing recorded what holds the memory.
-Why the creates took longer was not looked into.
+Nor is it determined whether the controller or something else made the creates slower; the remedies changed nothing in the webhook's own code.
 
 ### The upgrade from the released 0.1.0
 
@@ -1705,7 +1711,7 @@ The rest of K51 stays read:
 
 - The control plane writes the mirrored slice again when somebody changes or deletes it.
 - It deletes a slice that it has already mirrored when the object gets the label.
-- It writes an `Endpoints` object that is deleted while the Service has a selector again at once.
+- It writes an `Endpoints` object again at once when somebody deletes it while the Service has a selector.
 - It deletes the object with the Service.
 
 The two steps of C110 are needed: without the label, a UDP Service that loses its selector gets a second slice with every address of its old `Endpoints` object.
@@ -2321,6 +2327,7 @@ The runs of this plan differ from them in these points, and the logs win.
 23. **Whether the remedies add to the controller's memory.**
     The one run with them had the largest peak on record, 66.4 MiB, where six earlier runs had 52.95 to 65.17 MiB.
     The creation of its sites was also the slowest on record, and the slow runs had high peaks before.
+    Every create waits for the controller's webhook, and the log does not show whether the controller made the creation slower.
 
 ## The gates
 
