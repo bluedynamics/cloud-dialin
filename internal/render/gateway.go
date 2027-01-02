@@ -100,8 +100,6 @@ func podsName(gateway string) string { return gateway + "-gateway" }
 // DaemonSetName is the name of the gateway's DaemonSet.
 func DaemonSetName(gateway string) string { return podsName(gateway) }
 
-func wireGuardServiceName(gateway string) string { return gateway + "-wireguard" }
-
 // objectMeta names an object of gw and gives it the gateway's labels.
 func objectMeta(gw *v1alpha1.DialinGateway, name string) metav1.ObjectMeta {
 	return metav1.ObjectMeta{Name: name, Namespace: gw.Namespace, Labels: gatewayLabels(gw)}
@@ -156,7 +154,7 @@ func DaemonSet(in GatewayInputs) *appsv1.DaemonSet {
 			field("POD_IP", "status.podIP"),
 		},
 		Ports: []corev1.ContainerPort{
-			{Name: "wireguard", ContainerPort: wireGuardPort, Protocol: corev1.ProtocolUDP},
+			{Name: epslices.GatewayPortName, ContainerPort: wireGuardPort, Protocol: corev1.ProtocolUDP},
 			{Name: "status", ContainerPort: statusPort, Protocol: corev1.ProtocolTCP},
 			{Name: "metrics", ContainerPort: metricsPort, Protocol: corev1.ProtocolTCP},
 		},
@@ -296,7 +294,7 @@ func RoleBinding(gw *v1alpha1.DialinGateway) *rbacv1.RoleBinding {
 // publishNotReadyAddresses lets the datagrams reach a pod while its restart
 // takeover still holds it unready.
 func WireGuardService(gw *v1alpha1.DialinGateway) *corev1.Service {
-	meta := objectMeta(gw, wireGuardServiceName(gw.Name))
+	meta := objectMeta(gw, epslices.GatewayServiceName(gw.Name))
 	meta.Annotations = maps.Clone(gw.Spec.Service.Annotations)
 	return &corev1.Service{
 		ObjectMeta: meta,
@@ -306,7 +304,7 @@ func WireGuardService(gw *v1alpha1.DialinGateway) *corev1.Service {
 			PublishNotReadyAddresses: true,
 			Selector:                 podSelector(gw),
 			Ports: []corev1.ServicePort{{
-				Name:       "wireguard",
+				Name:       epslices.GatewayPortName,
 				Protocol:   corev1.ProtocolUDP,
 				Port:       wireGuardPort,
 				TargetPort: intstr.FromInt32(wireGuardPort),
