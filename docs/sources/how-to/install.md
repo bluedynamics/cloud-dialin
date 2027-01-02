@@ -147,14 +147,6 @@ kubectl apply --server-side --force-conflicts -f "chart-$NEW_VERSION/cloud-diali
 
 The flag `--force-conflicts` takes over the fields that Helm's own field manager set at the first install.
 
-Then upgrade the release:
-
-```shell
-helm upgrade cloud-dialin oci://ghcr.io/bluedynamics/charts/cloud-dialin --namespace cloud-dialin-system --version "$NEW_VERSION" --values values.yaml
-```
-
-Leave out `--values` when you installed without a values file.
-
 Keep the controller and the gateway pods on the same version.
 Leave `image.controller.tag` and `image.gateway.tag` empty, or set both to the same tag.
 An empty tag selects the version of the chart.
@@ -166,6 +158,14 @@ Pods of version 0.1.0 do not write the slices that the Service then needs.
 A node then loses its WireGuard endpoint when its pod is next replaced.
 Nothing restores the endpoint until a gateway pod of the later version runs on the node.
 ```
+
+Then upgrade the release:
+
+```shell
+helm upgrade cloud-dialin oci://ghcr.io/bluedynamics/charts/cloud-dialin --namespace cloud-dialin-system --version "$NEW_VERSION" --values values.yaml
+```
+
+Leave out `--values` when you installed without a values file.
 
 (install-upgrade-from-0-1-0)=
 ### Upgrade from 0.1.0
