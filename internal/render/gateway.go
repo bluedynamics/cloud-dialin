@@ -290,19 +290,21 @@ func RoleBinding(gw *v1alpha1.DialinGateway) *rbacv1.RoleBinding {
 
 // WireGuardService is the UDP Service remote sites dial. With
 // externalTrafficPolicy Local a datagram that reaches a node goes to the pod
-// on that node only, so a remote stays with the pod it dialled;
-// publishNotReadyAddresses lets the datagrams reach a pod while its restart
-// takeover still holds it unready.
+// on that node only, so a remote stays with the pod it dialled. It has no
+// selector: each gateway pod writes an EndpointSlice of its own, which keeps
+// the pod's endpoint serving while the pod is not ready, so that kube-proxy
+// leaves its tunnels alone. The label keeps the control plane from mirroring
+// the Endpoints object that is left when the Service of an earlier version
+// loses its selector: the slice made from it would name the pods a second time.
 func WireGuardService(gw *v1alpha1.DialinGateway) *corev1.Service {
 	meta := objectMeta(gw, epslices.GatewayServiceName(gw.Name))
+	meta.Labels[discoveryv1.LabelSkipMirror] = "true"
 	meta.Annotations = maps.Clone(gw.Spec.Service.Annotations)
 	return &corev1.Service{
 		ObjectMeta: meta,
 		Spec: corev1.ServiceSpec{
-			Type:                     deref(gw.Spec.Service.Type),
-			ExternalTrafficPolicy:    corev1.ServiceExternalTrafficPolicyLocal,
-			PublishNotReadyAddresses: true,
-			Selector:                 podSelector(gw),
+			Type:                  deref(gw.Spec.Service.Type),
+			ExternalTrafficPolicy: corev1.ServiceExternalTrafficPolicyLocal,
 			Ports: []corev1.ServicePort{{
 				Name:       epslices.GatewayPortName,
 				Protocol:   corev1.ProtocolUDP,

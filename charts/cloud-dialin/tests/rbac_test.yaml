@@ -7,7 +7,7 @@ tests:
     template: templates/clusterrole.yaml
     asserts:
       - equal: {path: metadata.name, value: cloud-dialin-manager}
-      - lengthEqual: {path: rules, count: 13}
+      - lengthEqual: {path: rules, count: 14}
       - contains:
           path: rules
           content:

@@ -150,6 +150,14 @@ func gatewaySlice(ns, gateway, site, node, pod string) *discoveryv1.EndpointSlic
 	})
 }
 
+// wireGuardSlice is the slice of the WireGuard Service that the pod of gateway
+// main on node writes.
+func wireGuardSlice(ns, node string) *discoveryv1.EndpointSlice {
+	return epslices.BuildGateway(epslices.Options{
+		Namespace: ns, Gateway: "main", Node: node, PodIP: netip.MustParseAddr("10.244.0.10"), GatewayPort: 51820,
+	})
+}
+
 // exists reports whether the API server has the object.
 func exists(ns, name string, obj client.Object) bool {
 	return env.Client.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: name}, obj) == nil
@@ -416,6 +424,59 @@ func TestSlicesOfAFailedNodeAreDeleted(t *testing.T) {
 		testSlice(ns, "acme", failedAlive.Name, "gw-failed-alive-earlier"),
 		testSlice(ns, "acme", ready.Name, "gw-ready"),
 		testSlice(ns, "acme", unreported.Name, "gw-unreported"),
+	}
+	for _, s := range append(kept, deleted...) {
+		create(t, s)
+	}
+
+	create(t, memberGateway(ns))
+	eventually(t, func(c *assert.CollectT) {
+		for _, s := range deleted {
+			absent(c, ns, s.Name, &discoveryv1.EndpointSlice{})
+		}
+	})
+	require.Never(t, func() bool {
+		for _, s := range kept {
+			if !exists(ns, s.Name, &discoveryv1.EndpointSlice{}) {
+				return true
+			}
+		}
+		return false
+	}, time.Second, 50*time.Millisecond)
+}
+
+// The slice of the WireGuard Service stays on a node that only failed: its pod
+// may still carry tunnels when the node is back, and without the endpoint
+// kube-proxy deletes their flows. It goes when the node has left the gateway
+// and has no live member. The site slices beside it go in both cases, which
+// also shows that the sweep has been at the failed nodes.
+func TestWireGuardSliceGoesOnlyWithItsNode(t *testing.T) {
+	ns := newNamespace(t)
+	cached := startMembers(t, ns)
+	failed := createNode(t, ns, "failed", gatewayNode(ns, ""), nil)
+	unknown := createNode(t, ns, "unknown", gatewayNode(ns, ""), nil)
+	ready := createNode(t, ns, "ready", gatewayNode(ns, ""), nil)
+	unselected := createNode(t, ns, "unselected", nil, nil)
+	setReady(t, cached, failed, corev1.ConditionFalse)
+	setReady(t, cached, unknown, corev1.ConditionUnknown)
+	setReady(t, cached, ready, corev1.ConditionTrue)
+	setReady(t, cached, unselected, corev1.ConditionTrue)
+	leaving := memberLease(ns, ns+"-leaving", "gw-leaving")
+	leaving.Spec.LeaseDurationSeconds = new(int32(3600)) // alive throughout the test
+	create(t, leaving)
+
+	deleted := []*discoveryv1.EndpointSlice{
+		testSlice(ns, "acme", failed.Name, "gw-failed"),
+		testSlice(ns, "acme", unknown.Name, "gw-unknown"),
+		testSlice(ns, "acme", unselected.Name, "gw-unselected"),
+		wireGuardSlice(ns, unselected.Name),
+		wireGuardSlice(ns, ns+"-gone"), // the one slice of its node
+	}
+	kept := []*discoveryv1.EndpointSlice{
+		wireGuardSlice(ns, failed.Name),
+		wireGuardSlice(ns, unknown.Name),
+		wireGuardSlice(ns, ready.Name),
+		wireGuardSlice(ns, ns+"-leaving"),
 	}
 	for _, s := range append(kept, deleted...) {
 		create(t, s)

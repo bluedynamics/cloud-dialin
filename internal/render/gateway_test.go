@@ -248,14 +248,15 @@ func TestWireGuardService(t *testing.T) {
 
 	assert.Equal(t, "main-wireguard", svc.Name)
 	assert.Equal(t, gw.Spec.Service.Annotations, svc.Annotations)
+	assert.Equal(t, map[string]string{
+		"dialin.bluedynamics.eu/gateway":          "main",
+		"app.kubernetes.io/managed-by":            "cloud-dialin",
+		"endpointslice.kubernetes.io/skip-mirror": "true",
+	}, svc.Labels)
+	// No selector: the gateway pods' own EndpointSlices are its endpoints.
 	assert.Equal(t, corev1.ServiceSpec{
-		Type:                     corev1.ServiceTypeLoadBalancer,
-		ExternalTrafficPolicy:    corev1.ServiceExternalTrafficPolicyLocal,
-		PublishNotReadyAddresses: true,
-		Selector: map[string]string{
-			"app.kubernetes.io/name":     "cloud-dialin-gateway",
-			"app.kubernetes.io/instance": "main",
-		},
+		Type:                  corev1.ServiceTypeLoadBalancer,
+		ExternalTrafficPolicy: corev1.ServiceExternalTrafficPolicyLocal,
 		Ports: []corev1.ServicePort{{
 			Name: "wireguard", Protocol: corev1.ProtocolUDP, Port: 51820,
 			TargetPort: intstr.FromInt32(51820), NodePort: 31820,

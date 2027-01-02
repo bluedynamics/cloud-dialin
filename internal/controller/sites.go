@@ -512,7 +512,8 @@ func seed(sites []*v1alpha1.DialinSite, exists sets.Set[ports.Key]) ports.Alloca
 }
 
 // slicePorts returns the gateway ports the gateway's slices carry, by the
-// slice's site label and the port's name.
+// slice's site label and the port's name. A slice without that label is a
+// pod's slice of the WireGuard Service and carries none.
 func (r *SitesReconciler) slicePorts(ctx context.Context, key types.NamespacedName) (ports.Allocation, error) {
 	var list discoveryv1.EndpointSliceList
 	if err := r.Client.List(ctx, &list, client.InNamespace(key.Namespace), client.MatchingLabels{
@@ -523,9 +524,13 @@ func (r *SitesReconciler) slicePorts(ctx context.Context, key types.NamespacedNa
 	}
 	out := ports.Allocation{}
 	for _, slice := range list.Items {
+		site, ok := slice.Labels[epslices.LabelSite]
+		if !ok {
+			continue
+		}
 		for _, p := range slice.Ports {
 			if p.Name != nil && p.Port != nil {
-				out[ports.Key{Site: slice.Labels[epslices.LabelSite], Port: *p.Name}] = *p.Port
+				out[ports.Key{Site: site, Port: *p.Name}] = *p.Port
 			}
 		}
 	}

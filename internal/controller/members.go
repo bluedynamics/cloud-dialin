@@ -85,10 +85,10 @@ func init() {
 // member's slices with epslices.DeletePod (the Lease's holder), and again
 // every 60 s while the member stays dead. It deletes the expired Leases of
 // nodes that left the gateway, and every 60 s the address-state ConfigMaps
-// no gateway node has any more (C34) and the slices of nodes that are no
-// gateway nodes. It sends the gateway's key on Changes after the first pass
-// and whenever a member turns alive or dead, and exports
-// dialin_gateway_member_up.
+// no gateway node has any more (C34), the slices of nodes that are no gateway
+// nodes and the site slices of gateway nodes that failed. It sends the
+// gateway's key on Changes after the first pass and whenever a member turns
+// alive or dead, and exports dialin_gateway_member_up.
 //
 // The gateway pods judge the members as well and delete dead members' slices
 // on their own: the controller may sit in a failed zone.

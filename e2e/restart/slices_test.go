@@ -26,10 +26,12 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
 
 	"github.com/bluedynamics/cloud-dialin/internal/epslices"
 )
@@ -69,17 +71,52 @@ func share(bodies map[string]int, body string) float64 {
 	return float64(bodies[body]) / float64(total)
 }
 
-// worker1Slice returns the one slice of worker-1 that the labels find.
+// worker1Slice returns worker-1's slice of acme.
 func (h *harness) worker1Slice(ctx context.Context) (*discoveryv1.EndpointSlice, error) {
+	return h.worker1SliceOf(ctx, siteName)
+}
+
+// worker1SliceOf returns the one slice of service for worker-1 that the labels
+// find.
+func (h *harness) worker1SliceOf(ctx context.Context, service string) (*discoveryv1.EndpointSlice, error) {
 	list, err := h.cs.DiscoveryV1().EndpointSlices(namespace).List(ctx,
-		metav1.ListOptions{LabelSelector: siteSliceSelector(h.worker1)})
+		metav1.ListOptions{LabelSelector: sliceSelector(service, h.worker1)})
 	if err != nil {
 		return nil, err
 	}
 	if len(list.Items) != 1 {
-		return nil, fmt.Errorf("%d slices of %s, want 1", len(list.Items), h.worker1)
+		return nil, fmt.Errorf("%d slices of %s for %s, want 1", len(list.Items), service, h.worker1)
 	}
 	return &list.Items[0], nil
+}
+
+// sliceVersion names the object s and its version: two equal ones mean that
+// nobody wrote the slice in between, nor deleted and created it.
+func sliceVersion(s *discoveryv1.EndpointSlice) string {
+	return fmt.Sprintf("%s, UID %s, resource version %s", s.Name, s.UID, s.ResourceVersion)
+}
+
+// waitRestartReady waits up to 60 s until the gateway container of pod has
+// restarted since pod was read and is ready.
+func (h *harness) waitRestartReady(t *testing.T, pod *corev1.Pod) {
+	t.Helper()
+	const timeout = 60 * time.Second
+	was := gatewayContainer(pod).RestartCount
+	var last corev1.ContainerStatus
+	err := wait.PollUntilContextTimeout(t.Context(), 500*time.Millisecond, timeout, true,
+		func(ctx context.Context) (bool, error) {
+			p, err := h.cs.CoreV1().Pods(namespace).Get(ctx, pod.Name, metav1.GetOptions{})
+			if err != nil {
+				return false, nil
+			}
+			last = gatewayContainer(p)
+			return last.RestartCount > was && last.Ready, nil
+		})
+	if err != nil {
+		h.dumpDiagnostics(t)
+		t.Fatalf("the gateway container of pod %s, which had restarted %d times, is not ready again within %s: %v (last %+v)",
+			pod.Name, was, timeout, err, last)
+	}
 }
 
 // TestContainerRestartInPlace kills worker-1's gateway container, so that the
@@ -90,6 +127,10 @@ func (h *harness) worker1Slice(ctx context.Context) (*discoveryv1.EndpointSlice,
 // old name is gone; a call reaches remote A again. The failed calls and their
 // time span are logged, not bounded: nothing drains a killed container, and
 // milestone 1's restart bounds stay with TestRestartRecovery.
+//
+// worker-1's slice of the WireGuard Service is the same object in the same
+// version when the new start is ready: the pod keeps its address, and a slice
+// that goes and comes back could cost the remotes' flows in between (C111).
 func TestContainerRestartInPlace(t *testing.T) {
 	h := setup(t)
 	defer h.dumpIfFailed(t)
@@ -101,7 +142,11 @@ func TestContainerRestartInPlace(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, epslices.LabelValue(oldHolder), before.Labels[epslices.LabelPod],
 		"the slice carries the identity of the start that holds the Lease")
+	wireGuardService := epslices.GatewayServiceName(h.gateway)
+	tunnels, err := h.worker1SliceOf(t.Context(), wireGuardService)
+	require.NoError(t, err)
 	t.Logf("before the kill: slice %s of identity %s, pod %s at %s", before.Name, oldHolder, pod.Name, pod.Status.PodIP)
+	t.Logf("before the kill: slice of %s: %s", wireGuardService, sliceVersion(tunnels))
 	// A new peer is saved at the next 5 s check, and a kill skips the save at shutdown: wait until remote A is listed.
 	p := h.waitHandshakeYoungerThan(t, 10*time.Second, 130*time.Second)
 	h.waitAddressStateListsPeer(t, p)
@@ -164,6 +209,14 @@ func TestContainerRestartInPlace(t *testing.T) {
 	t.Logf("the kill: %d of %d calls through %s failed (logged, not bounded); successes per body %v",
 		failed, ok+failed, siteName, bodies)
 	require.Positive(t, bodies[h.remoteA.body], "no call reached remote A")
+
+	h.waitRestartReady(t, pod)
+	kept, err := h.worker1SliceOf(t.Context(), wireGuardService)
+	require.NoError(t, err)
+	t.Logf("the new start is ready %.1fs after the kill: slice of %s: %s", time.Since(killedAt).Seconds(),
+		wireGuardService, sliceVersion(kept))
+	require.Equal(t, sliceVersion(tunnels), sliceVersion(kept), "the restart in place wrote worker-1's slice of %s",
+		wireGuardService)
 }
 
 // TestTwoSlicesForOnePod documents how each datapath treats two slices that

@@ -45,6 +45,7 @@ import (
 	"github.com/bluedynamics/cloud-dialin/api/v1alpha1"
 	"github.com/bluedynamics/cloud-dialin/internal/controller"
 	"github.com/bluedynamics/cloud-dialin/internal/epslices"
+	"github.com/bluedynamics/cloud-dialin/internal/ports"
 	"github.com/bluedynamics/cloud-dialin/internal/sites"
 	"github.com/bluedynamics/cloud-dialin/internal/source"
 )
@@ -376,6 +377,19 @@ func TestPortsComeBackFromSlices(t *testing.T) {
 
 	startSites(t, ns)
 	waitAccepted(t, ns, "acme", map[string]int32{"http": 20005, "alt": 20006})
+}
+
+// A gateway pod's slice of the WireGuard Service has the gateway's label as
+// well, but serves no site: its port is no allocation.
+func TestWireGuardSliceGivesNoPort(t *testing.T) {
+	ns := newNamespace(t)
+	create(t, testSlice(ns, "acme", "node-a", "pod-a"))
+	create(t, wireGuardSlice(ns, "node-a"))
+
+	r := &controller.SitesReconciler{Client: env.Client, Scheme: env.Scheme}
+	got, err := r.SlicePorts(t.Context(), client.ObjectKey{Namespace: ns, Name: "main"})
+	require.NoError(t, err)
+	assert.Equal(t, ports.Allocation{{Site: "acme", Port: "http"}: 20000}, got)
 }
 
 func TestPortsComeBackFromStatus(t *testing.T) {

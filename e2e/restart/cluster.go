@@ -87,16 +87,13 @@ func (h *harness) waitPodReady(t *testing.T, pod *corev1.Pod, timeout time.Durat
 	}
 }
 
-// siteSliceSelector selects the site's EndpointSlice of node by its labels.
-func siteSliceSelector(node string) string { return sliceSelector(siteName, node) }
-
-// sliceSelector selects site's EndpointSlice of node by its labels: a site's
-// slice is named by the start of the pod that wrote it (C45), so the name
-// changes with every start. The slice of the WireGuard Service is named by the
-// node and keeps its name.
-func sliceSelector(site, node string) string {
+// sliceSelector selects the EndpointSlice of service for node by its labels: a
+// site's slice is named by the start of the pod that wrote it (C45), so the
+// name changes with every start. The slice of the WireGuard Service is named by
+// the node and keeps its name.
+func sliceSelector(service, node string) string {
 	return labels.Set{
-		discoveryv1.LabelServiceName: site,
+		discoveryv1.LabelServiceName: service,
 		epslices.LabelNode:           epslices.LabelValue(node),
 	}.String()
 }
