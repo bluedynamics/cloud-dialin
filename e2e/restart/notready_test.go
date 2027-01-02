@@ -99,10 +99,12 @@ const openTakeoverLimit = 30 * time.Second
 // twice while remote C is cut off, so that the takeover stays open and the
 // new pod is not Ready although its other three peers, one of each site of
 // C92, are back. Then an unrelated Service with a UDP port changes its
-// endpoint. In the next 20 s no call to the three sites may fail, and the
+// endpoint. In the next 20 s no call to the three sites may fail, at least a
+// quarter of each site's calls must go through the restarted pod, and the
 // pod's endpoints of the three peers must stay as they were: a deleted flow
-// costs both (K45). A round in which the pod was Ready or the three peers
-// were not back before the change has tested nothing and says so.
+// costs calls and changes the endpoint (K45). A round in which the pod was
+// Ready or the three peers were not back before the change has tested nothing
+// and says so.
 //
 // A round that fails ends the test: the remotes' changed ports would keep
 // the next round's takeover from recovering the three peers (K45).
@@ -175,9 +177,28 @@ func (h *harness) changeBystanderBeforeReady(t *testing.T, round int, pairs []pa
 	}
 	h.logReadySince(t, round, pod, changedAt)
 	for i, p := range pairs {
-		if _, failed, _ := stops[i](); failed > 0 {
+		ok, failed, bodies := stops[i]()
+		wg0 := bodies[p.host.ifaceBody(p.host.ifaces[0])]
+		t.Logf("round %d: %s: %d calls answered, %d of them by wg0 through the restarted pod, %d failed", round, p.name,
+			ok, wg0, failed)
+		if failed > 0 {
 			t.Errorf("round %d: %d calls to %s failed after the change of an unrelated UDP Service, want none (K45)",
 				round, failed, p.name)
+		}
+		// The site's second server answers the calls that the restarted pod
+		// does not get, so calls without a failure alone do not show that the
+		// pod served any.
+		// The healthy state is an even split between the two servers; half of
+		// that share, a quarter of the calls, is more than the few calls
+		// before the change and leaves room for the split's chance. A tunnel
+		// that is away for a part of the watch only can stay above it; the
+		// failed calls show that one.
+		switch {
+		case ok == 0:
+			t.Errorf("round %d: no call to %s was answered", round, p.name)
+		case 4*wg0 < ok:
+			t.Errorf("round %d: wg0 answered %d of %d calls to %s, want at least a quarter: the calls did not go "+
+				"through the restarted pod", round, wg0, ok, p.name)
 		}
 	}
 	for i, p := range pairs {
