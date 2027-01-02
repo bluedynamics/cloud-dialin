@@ -106,7 +106,9 @@ func TestRestartRecoversViaTakeover(t *testing.T) {
 	// ProbeOK follows within a prober tick, not at once.
 	require.Eventually(t, func() bool { return g2.status().Peers[0].ProbeOK }, 2*time.Second, 5*time.Millisecond,
 		"ProbeOK not set at recovery")
-	g2.waitReady(t, 100*time.Millisecond)
+	// The next slice sync, within a second, writes that result and ends the
+	// wait for it.
+	g2.waitReady(t, 2*time.Second)
 	assert.Less(t, time.Since(started), wgtest.SessionTimeout, "readiness must come from recovery, not the deadline")
 	t.Logf("recovery visible %v after start", recoveredAt.Sub(started))
 
@@ -287,7 +289,8 @@ func TestSecondRestartTakesOverPendingPeer(t *testing.T) {
 	require.Eventually(t, func() bool { return g3.status().Takeover.Recovered == 1 }, wgtest.SessionTimeout, poll,
 		"the second restart did not take over the peer")
 	assert.Equal(t, 1, g3.status().Takeover.Listed)
-	g3.waitReady(t, time.Second)
+	// The pod waits for the peer's first probe result, 3 s at most.
+	g3.waitReady(t, 4*time.Second)
 }
 
 func TestExpiredOrUnconfiguredPeerNotListed(t *testing.T) {
@@ -635,7 +638,9 @@ func TestRecoveredMeansHeld(t *testing.T) {
 	released := time.Now()
 	b.net.Drop(acme.source, gwSource, false)
 
-	g2.waitReady(t, 3*time.Second)
+	// Up to 1 s until the remote's next keepalive starts the recovery, and up
+	// to 2.3 s for the first probe's result.
+	g2.waitReady(t, 5*time.Second)
 	t.Logf("ready %v after the remote's datagrams were let through", time.Since(released))
 	st := g2.status()
 	assert.Equal(t, 1, st.Takeover.Listed)

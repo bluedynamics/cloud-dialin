@@ -310,9 +310,12 @@ func (g *Gateway) ProxyAddr(site, port string) net.Addr {
 // comes first; with the takeover off or no listed peer, at once. From then on
 // Run saves the address state until ctx ends; after a failed load it saves
 // nothing until 180 s after its start. Run becomes ready once a sync of the
-// pod's slices that started after the takeover allowed readiness has
+// pod's slices that started after the takeover allowed readiness, and with
+// the first probe results of every site the pod holds a peer of, has
 // succeeded (C21), so the pod is back in its sites' Services; the saves do
-// not wait for that. When ctx ends, Run drains (see drain), stops
+// not wait for that. A site without results holds it back for
+// Prober.FirstResultWait at most, 4 s with the defaults, and a pod that holds
+// no peer waits for none. When ctx ends, Run drains (see drain), stops
 // its goroutines, closes the site ports and the device and returns nil; when
 // ctx ends while the address state loads, it returns nil at once. It returns
 // an error only when the device or the site ports cannot be set up. Run may

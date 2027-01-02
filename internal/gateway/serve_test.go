@@ -36,6 +36,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.zx2c4.com/wireguard/conn"
+	"golang.zx2c4.com/wireguard/device"
 	coordinationv1 "k8s.io/api/coordination/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -46,6 +48,7 @@ import (
 	discoveryclient "k8s.io/client-go/kubernetes/typed/discovery/v1"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/bluedynamics/cloud-dialin/internal/addrstate"
 	"github.com/bluedynamics/cloud-dialin/internal/epslices"
 	"github.com/bluedynamics/cloud-dialin/internal/gateway"
 	"github.com/bluedynamics/cloud-dialin/internal/hold"
@@ -631,6 +634,127 @@ func TestReadyWaitsForTheFirstSliceSync(t *testing.T) {
 	assert.True(t, g.Status().Ready)
 	_, err := getSlice(tb.client, acmeSlice)
 	assert.NoError(t, err)
+}
+
+// dataGate loses the data messages the gateway sends until pass is called,
+// and lets its handshakes through: a restarted gateway takes its peer back,
+// while every dial through the tunnel stays open.
+type dataGate struct {
+	conn.Bind
+	passing atomic.Bool
+	lost    atomic.Int64
+}
+
+func (b *dataGate) Send(bufs [][]byte, ep conn.Endpoint) error {
+	if b.passing.Load() {
+		return b.Bind.Send(bufs, ep)
+	}
+	kept := slices.DeleteFunc(slices.Clone(bufs), func(m []byte) bool { return m[0] == device.MessageTransportType })
+	b.lost.Add(int64(len(bufs) - len(kept)))
+	if len(kept) == 0 {
+		return nil
+	}
+	return b.Bind.Send(kept, ep)
+}
+
+// A pod whose site has no probe result yet is not ready: its endpoint is not
+// ready either, and a rollout that went on would delete the pod on the site's
+// other server and leave the site without a ready endpoint.
+func TestReadyWaitsForTheFirstProbeResults(t *testing.T) {
+	tb := newTestbed(t)
+	store := &memStore{}
+	g1 := establish(t, tb, store)
+	g1.stop(t)
+
+	opts := tb.options(store)
+	// Far above the test's bounds: neither the dial's timeout nor the end of
+	// the wait for the results makes the pod ready.
+	opts.ProbeTimeout = 30 * time.Second
+	path := &dataGate{Bind: opts.Device.Bind}
+	opts.Device.Bind = path
+	g := newGateway(t, opts)
+	h := g.Handler()
+	runGateway(t, g)
+	require.Eventually(t, func() bool {
+		st := g.Status()
+		return st.Takeover.Done && st.Takeover.Recovered == 1
+	}, wgtest.SessionTimeout, poll, "the takeover did not recover the peer")
+	lost := path.lost.Load()
+
+	require.Never(t, func() bool { return readyzCode(h) != http.StatusServiceUnavailable }, 3*time.Second, poll,
+		"ready although the site's first probe has no result")
+	require.True(t, g.Status().Peers[0].CanSend)
+	require.Greater(t, path.lost.Load(), lost, "no dial after the takeover; the test proves nothing")
+	_, err := getSlice(tb.client, acmeSlice)
+	require.NoError(t, err, "the pod holds the peer, so its slice is there")
+	require.False(t, sliceReady(tb.client, acmeSlice))
+
+	// The dial passes once its netstack sends the SYN again.
+	path.passing.Store(true)
+	require.Eventually(t, func() bool { return readyzCode(h) == http.StatusOK }, wgtest.SessionTimeout, poll,
+		"not ready after the dial passed")
+	assert.True(t, sliceReady(tb.client, acmeSlice), "ready before the site's endpoint")
+}
+
+// A site whose service is down holds the pod back for its first probe only:
+// the refused dial is a result.
+func TestReadyDoesNotWaitForAFailingSite(t *testing.T) {
+	tb := newTestbed(t)
+	store := &memStore{}
+	g1 := establish(t, tb, store)
+	g1.stop(t)
+
+	opts := tb.options(store)
+	opts.Sites.Sites[0].Ports[0].TargetPort = probePort + 1 // the remote serves no such port
+	// Far above the test's bounds: the end of the wait for the results does
+	// not make the pod ready.
+	opts.ProbeTimeout = 30 * time.Second
+	g := newGateway(t, opts)
+	h := g.Handler()
+	runGateway(t, g)
+	require.Eventually(t, func() bool {
+		st := g.Status()
+		return st.Takeover.Recovered == 1 && st.Peers[0].Ports[0].Reason == probe.ReasonRefused
+	}, wgtest.SessionTimeout, poll, "the first probe was not refused")
+
+	require.Eventually(t, func() bool { return readyzCode(h) == http.StatusOK }, 2*time.Second, poll,
+		"not ready after the dial was refused")
+	_, err := getSlice(tb.client, acmeSlice)
+	require.NoError(t, err)
+	assert.False(t, sliceReady(tb.client, acmeSlice), "a site whose service refuses is not ready")
+}
+
+// A held peer that never gets a session never gets a probe result: the pod
+// waits for it as long as a first result can take, and then turns ready.
+func TestReadyAfterTheWaitWithoutASession(t *testing.T) {
+	b, acme := newAcmeBed(t)
+	// One-way loss: the remote's initiations arrive and hold the peer, and
+	// nothing the gateway sends reaches the remote.
+	b.net.Drop(gwSource, acme.source, true)
+	opts := b.options(&memStore{state: addrstate.State{Node: workerNode, Peers: []addrstate.PeerState{{
+		PublicKey: acme.pub().String(), Endpoint: acme.source.String(),
+		LastHandshake: time.Now().Add(-10 * time.Second),
+	}}}})
+	opts.PeerIdleTimeout = 8 * time.Second // the remote initiates again every 5 s
+	opts.TakeoverDeadline = 3 * time.Second
+	started := time.Now()
+	g := run(t, opts)
+	require.Eventually(t, func() bool { return g.g.ProxyAddr("acme", "http") != nil }, time.Second, poll,
+		"the device did not open")
+	b.startRemote(t, acme)
+	require.Eventually(t, func() bool { return g.status().Peers[0].Held }, 2*time.Second, poll,
+		"the remote's initiations did not hold the peer")
+	require.Less(t, time.Since(started), opts.TakeoverDeadline,
+		"held only after the takeover allowed readiness; the test proves nothing")
+
+	// Two rounds of the probe loop and the probe timeout.
+	waitEnds := started.Add(opts.TakeoverDeadline + 2*time.Second + opts.ProbeTimeout)
+	g.waitReady(t, time.Until(waitEnds)+time.Second)
+	assert.False(t, time.Now().Before(waitEnds), "ready %v before the wait ended", time.Until(waitEnds))
+	p := g.status().Peers[0]
+	assert.True(t, p.Held)
+	assert.False(t, p.CanSend, "the peer has a session; the test proves nothing")
+	assert.False(t, sliceReady(b.client, acmeSlice))
 }
 
 // The pod saves the address state once the takeover has ended, also while

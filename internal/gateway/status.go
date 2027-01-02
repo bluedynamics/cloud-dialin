@@ -36,8 +36,8 @@ import (
 // Status is the gateway's state, as GET /status reports it.
 type Status struct {
 	// Ready is set once the takeover allows it and a sync of the pod's slices
-	// after that has succeeded, and stays set; /readyz answers 503
-	// nonetheless once the gateway drains.
+	// with the first probe results has succeeded after that (see Run), and
+	// stays set; /readyz answers 503 nonetheless once the gateway drains.
 	Ready bool `json:"ready"`
 	// Takeover is the restart takeover of the peers in the address state.
 	Takeover TakeoverStatus `json:"takeover"`
