@@ -473,6 +473,162 @@ func TestReachableAndSiteReady(t *testing.T) {
 	assert.False(t, p.SiteReady(sites.Site{Name: "nope", Ports: cfg.Sites[0].Ports}))
 }
 
+// sitePeers is a prober of a site with the port http at the peers a and b,
+// of which the pod holds a and may send to it.
+type sitePeers struct {
+	t    *testing.T
+	p    *probe.Prober
+	h    *holder
+	d    *dialer
+	clk  *clock
+	a, b wgdev.Key
+}
+
+// probe runs a round of probes whose dials end with err, an interval after
+// the round before.
+func (s *sitePeers) probe(err error) {
+	s.t.Helper()
+	s.d.set(result(err))
+	s.clk.Advance(5 * time.Second)
+	tick(s.t, s.p, s.clk)
+}
+
+// A site is decided once each of its ports passes at some held peer, or has
+// been dialed at every held peer since the pod holds it.
+func TestSiteDecided(t *testing.T) {
+	refused := fmt.Errorf("dial: %w", netstack.ErrRefused)
+	cases := []struct {
+		name string
+		run  func(s *sitePeers)
+		want bool
+	}{
+		{"no probe yet", func(*sitePeers) {}, false},
+		{"a probe without a session", func(s *sitePeers) {
+			s.h.set(s.a, true, false)
+			s.probe(nil)
+		}, false},
+		{"a dial that still runs", func(s *sitePeers) {
+			ctx, cancel := context.WithCancel(context.Background())
+			s.t.Cleanup(cancel)
+			s.d.set(func(ctx context.Context, _ netip.AddrPort) error {
+				<-ctx.Done()
+				return ctx.Err()
+			})
+			require.Equal(s.t, 1, s.p.Tick(ctx))
+		}, false},
+		{"a dial that passed", func(s *sitePeers) { s.probe(nil) }, true},
+		{"a dial that was refused", func(s *sitePeers) { s.probe(refused) }, true},
+		{"a dial that timed out", func(s *sitePeers) { s.probe(context.DeadlineExceeded) }, true},
+		{"a probe without a session after a dial", func(s *sitePeers) {
+			s.probe(refused)
+			s.h.set(s.a, true, false)
+			s.probe(nil)
+		}, true},
+		{"two held peers, a dial refused at one", func(s *sitePeers) {
+			s.h.set(s.b, true, false)
+			s.probe(refused)
+		}, false},
+		{"two held peers, a dial passed at one", func(s *sitePeers) {
+			s.h.set(s.b, true, false)
+			s.probe(nil)
+		}, true},
+		{"two held peers, a dial refused at both", func(s *sitePeers) {
+			s.h.set(s.b, true, true)
+			s.probe(refused)
+		}, true},
+		{"a peer that is not held beside one that has dialed", func(s *sitePeers) {
+			s.probe(refused)
+			require.False(s.t, s.h.Held(s.b))
+		}, true},
+		{"a peer held again after the pod let go of it", func(s *sitePeers) {
+			s.probe(refused)
+			s.h.set(s.a, false, false)
+			s.probe(nil)
+			s.h.set(s.a, true, true)
+		}, false},
+		{"a peer held again, a probe without a session", func(s *sitePeers) {
+			s.probe(refused)
+			s.h.set(s.a, false, false)
+			s.probe(nil)
+			s.h.set(s.a, true, false)
+			s.probe(nil)
+		}, false},
+		{"a peer held again, a new dial", func(s *sitePeers) {
+			s.probe(refused)
+			s.h.set(s.a, false, false)
+			s.probe(nil)
+			s.h.set(s.a, true, true)
+			s.probe(refused)
+		}, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			s := &sitePeers{t: t, d: &dialer{}, clk: newClock(), a: key(t), b: key(t)}
+			s.h = newHolder(s.a)
+			cfg := oneSite(s.a, s.b)
+			s.p = probe.New(cfg, s.d, s.h, probe.Options{Now: s.clk.Now})
+			c.run(s)
+			assert.Equal(t, c.want, s.p.SiteDecided(cfg.Sites[0]))
+		})
+	}
+}
+
+// SiteDecided judges the ports the site lists, each on its own.
+func TestSiteDecidedJudgesTheListedPorts(t *testing.T) {
+	a := key(t)
+	s := oneSite(a).Sites[0]
+	s.Ports = append(s.Ports, sites.Port{Name: "alt", GatewayPort: 20002, TargetPort: 8081})
+	altEnds := make(chan struct{})
+	d := &dialer{fn: func(ctx context.Context, addr netip.AddrPort) error {
+		if addr.Port() != 8081 {
+			return nil
+		}
+		select {
+		case <-altEnds:
+			return netstack.ErrRefused
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}}
+	p := probe.New(sites.Config{Sites: []sites.Site{s}}, d, newHolder(a), probe.Options{Timeout: time.Minute})
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	require.Equal(t, 2, p.Tick(ctx))
+	require.Eventually(t, func() bool { return p.Passing(a, "http") }, 5*time.Second, time.Millisecond)
+
+	assert.False(t, p.SiteDecided(s), "the dial of alt still runs")
+	onlyHTTP := s
+	onlyHTTP.Ports = s.Ports[:1]
+	assert.True(t, p.SiteDecided(onlyHTTP), "a port the site does not list counted")
+	withoutPorts := s
+	withoutPorts.Ports = nil
+	assert.True(t, p.SiteDecided(withoutPorts))
+	unknown := s
+	unknown.Ports = []sites.Port{{Name: "nope", GatewayPort: 20003, TargetPort: 8082}}
+	assert.False(t, p.SiteDecided(unknown), "a port the prober does not probe has no result")
+
+	close(altEnds)
+	require.Eventually(t, func() bool { return p.SiteDecided(s) }, 5*time.Second, time.Millisecond,
+		"not decided although the dial of alt was refused")
+}
+
+// Two rounds, for a first one without a session, and the dial's timeout.
+func TestFirstResultWait(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		opts probe.Options
+		want time.Duration
+	}{
+		{"defaults", probe.Options{}, 4 * time.Second},
+		{"a timeout of 300 ms", probe.Options{Timeout: 300 * time.Millisecond}, 2300 * time.Millisecond},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := probe.New(sites.Config{}, &dialer{}, newHolder(), c.opts)
+			assert.Equal(t, c.want, p.FirstResultWait())
+		})
+	}
+}
+
 func TestSnapshotIsACopyInFileOrder(t *testing.T) {
 	a, b := key(t), key(t)
 	clk := newClock()

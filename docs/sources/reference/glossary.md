@@ -89,7 +89,7 @@ netstack
 
 peer
   The other end of a WireGuard tunnel.
-  A site lists one peer for each remote machine that dials in.
+  A site lists one peer for each WireGuard interface that dials in.
 
 RBAC
   Role-based access control.

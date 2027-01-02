@@ -37,8 +37,8 @@ import (
 )
 
 // sweep deletes the slices and address states of the gateway that belong to
-// no gateway node, and the slices of gateway nodes that failed. nodes are the
-// nodes that match the gateway's nodeSelector, alive the nodes with a live
+// no gateway node, and the site slices of gateway nodes that failed. nodes are
+// the nodes that match the gateway's nodeSelector, alive the nodes with a live
 // member. A node with a live member counts as a gateway node that has not
 // failed: the cache may not have its labels or its readiness yet, and its pod
 // writes slices and state. The address state of a failed node stays, so that
@@ -47,14 +47,14 @@ import (
 // each failure up to sweepInterval; a success resets it.
 func (w *worker) sweep(ctx context.Context, gw *v1alpha1.DialinGateway, nodes []corev1.Node,
 	alive sets.Set[string], now time.Time) {
-	gatewayNodes, keepSlices := alive.Clone(), alive.Clone()
+	gatewayNodes, servingNodes := alive.Clone(), alive.Clone()
 	for i := range nodes {
 		gatewayNodes.Insert(nodes[i].Name)
 		if !nodeFailed(&nodes[i]) {
-			keepSlices.Insert(nodes[i].Name)
+			servingNodes.Insert(nodes[i].Name)
 		}
 	}
-	err := errors.Join(w.sweepSlices(ctx, gw, keepSlices), w.sweepStates(ctx, gw, nodes, gatewayNodes))
+	err := errors.Join(w.sweepSlices(ctx, gw, gatewayNodes, servingNodes), w.sweepStates(ctx, gw, nodes, gatewayNodes))
 	if err != nil {
 		logError(ctx, err, "sweep the slices and address states of gone and failed nodes")
 		w.sweepRetry = min(max(2*w.sweepRetry, sweepRetryMin), sweepInterval)
@@ -77,16 +77,20 @@ func nodeFailed(node *corev1.Node) bool {
 }
 
 // sweepSlices deletes the gateway's slices whose node label matches none of
-// keepNodes, with one call per node label value. Such slices are left when a
-// pod died before its holder reached a Lease, or before it deleted the slices
-// of the start before it, and no new pod comes to its node to delete them:
-// the node left the gateway or failed. The deletes for a dead holder select
-// only the identity that the node's Lease names.
-func (w *worker) sweepSlices(ctx context.Context, gw *v1alpha1.DialinGateway, keepNodes sets.Set[string]) error {
-	keep := sets.New[string]()
-	for node := range keepNodes {
-		keep.Insert(epslices.LabelValue(node))
-	}
+// gatewayNodes, and its site slices whose node label matches none of
+// servingNodes, a subset of them, with one call per node label value. Such
+// slices are left when a pod died before its holder reached a Lease, or before
+// it deleted the slices of the start before it, and no new pod comes to its
+// node to delete them: the node left the gateway or failed. The deletes for a
+// dead holder select only the identity that the node's Lease names.
+//
+// The slice of the WireGuard Service, which has no site label, stays on a
+// failed node: the node may come back with its pod and the pod's tunnels, and
+// kube-proxy deletes their flows once the endpoint is gone. It names an address
+// on its own node, which other nodes do not use.
+func (w *worker) sweepSlices(ctx context.Context, gw *v1alpha1.DialinGateway,
+	gatewayNodes, servingNodes sets.Set[string]) error {
+	ofGateway, serving := labelValues(gatewayNodes), labelValues(servingNodes)
 	api := w.members.Clientset.DiscoveryV1().EndpointSlices(gw.Namespace)
 	selector := labels.Set{epslices.LabelGateway: gw.Name, discoveryv1.LabelManagedBy: epslices.ManagedBy}
 	list, err := api.List(ctx, metav1.ListOptions{LabelSelector: selector.String()})
@@ -95,21 +99,38 @@ func (w *worker) sweepSlices(ctx context.Context, gw *v1alpha1.DialinGateway, ke
 	}
 	gone := sets.New[string]()
 	for i := range list.Items {
-		if value, ok := list.Items[i].Labels[epslices.LabelNode]; ok && !keep.Has(value) {
+		value, ok := list.Items[i].Labels[epslices.LabelNode]
+		_, ofSite := list.Items[i].Labels[epslices.LabelSite]
+		if ok && (!ofGateway.Has(value) || ofSite && !serving.Has(value)) {
 			gone.Insert(value)
 		}
 	}
 	var errs []error
 	for _, value := range sets.List(gone) {
-		nodeSelector := labels.Merge(selector, labels.Set{epslices.LabelNode: value})
+		nodeSelector := labels.Merge(selector, labels.Set{epslices.LabelNode: value}).String()
+		deleted := "deleted all slices of a node that left the gateway"
+		if ofGateway.Has(value) {
+			nodeSelector += "," + epslices.LabelSite
+			deleted = "deleted the site slices of a gateway node that failed"
+		}
 		if err := api.DeleteCollection(ctx, metav1.DeleteOptions{},
-			metav1.ListOptions{LabelSelector: nodeSelector.String()}); err != nil {
+			metav1.ListOptions{LabelSelector: nodeSelector}); err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		logf.FromContext(ctx).Info("deleted the slices of a node that left the gateway or failed", "node", value)
+		logf.FromContext(ctx).Info(deleted, "node", value)
 	}
 	return errors.Join(errs...)
+}
+
+// labelValues returns the values of the node label that the slices of nodes
+// have.
+func labelValues(nodes sets.Set[string]) sets.Set[string] {
+	values := sets.New[string]()
+	for node := range nodes {
+		values.Insert(epslices.LabelValue(node))
+	}
+	return values
 }
 
 // sweepStates deletes each address-state ConfigMap of the gateway that no

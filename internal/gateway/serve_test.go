@@ -36,16 +36,21 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.zx2c4.com/wireguard/conn"
+	"golang.zx2c4.com/wireguard/device"
 	coordinationv1 "k8s.io/api/coordination/v1"
+	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 	discoveryclient "k8s.io/client-go/kubernetes/typed/discovery/v1"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/bluedynamics/cloud-dialin/internal/addrstate"
 	"github.com/bluedynamics/cloud-dialin/internal/epslices"
 	"github.com/bluedynamics/cloud-dialin/internal/gateway"
 	"github.com/bluedynamics/cloud-dialin/internal/hold"
@@ -60,6 +65,9 @@ const (
 	// A slice is named by the start that wrote it (C45), here the test pod's.
 	acmeSlice  = "acme." + podName
 	otherSlice = "other." + podName
+	// gatewaySlice is the slice of the WireGuard Service of a pod on
+	// workerNode: it is named by the node.
+	gatewaySlice = "main-wireguard." + workerNode
 	// sitePoll is how often the site tests look at the API and the status.
 	sitePoll = 50 * time.Millisecond
 )
@@ -95,6 +103,53 @@ func seedSlice(t *testing.T, client *fake.Clientset, site, node, pod, ip string)
 		epslices.Options{Namespace: namespace, Gateway: gatewayName, Node: node, Identity: pod, PodIP: netip.MustParseAddr(ip)})
 	_, err := client.DiscoveryV1().EndpointSlices(namespace).Create(t.Context(), s, metav1.CreateOptions{})
 	require.NoError(t, err)
+}
+
+// seedGatewaySlice creates the slice of the WireGuard Service for node, with
+// the endpoint ip, as the gateway pod named pod there would have written it,
+// and returns it.
+func seedGatewaySlice(t *testing.T, client *fake.Clientset, node, pod, ip string) *discoveryv1.EndpointSlice {
+	t.Helper()
+	s := epslices.BuildGateway(epslices.Options{
+		Namespace: namespace, Gateway: gatewayName, Node: node, Identity: pod, PodIP: netip.MustParseAddr(ip),
+		GatewayPort: int32(gwSource.Port()),
+	})
+	s.UID = "node-slice-uid"
+	_, err := client.DiscoveryV1().EndpointSlices(namespace).Create(t.Context(), s, metav1.CreateOptions{})
+	require.NoError(t, err)
+	return s
+}
+
+// watchSlice records the events of the slice name until the test ends. The
+// function it returns gives the events so far. They begin with an ADDED one
+// for the slice as it is now; a slice that was absent for a moment has a
+// DELETED one.
+func watchSlice(t *testing.T, client *fake.Clientset, name string) (events func() []watch.EventType) {
+	t.Helper()
+	w, err := client.DiscoveryV1().EndpointSlices(namespace).Watch(t.Context(), metav1.ListOptions{})
+	require.NoError(t, err)
+	var mu sync.Mutex
+	seen := []watch.EventType{}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for ev := range w.ResultChan() {
+			if s, ok := ev.Object.(*discoveryv1.EndpointSlice); ok && s.Name == name {
+				mu.Lock()
+				seen = append(seen, ev.Type)
+				mu.Unlock()
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		w.Stop()
+		<-done
+	})
+	return func() []watch.EventType {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(seen)
+	}
 }
 
 // createLease creates the member Lease of node, held by the pod holder and
@@ -391,6 +446,22 @@ func TestDeadMembersSlicesAreDeleted(t *testing.T) {
 		"the slice of a member that renews was deleted")
 }
 
+// A dead member's entry in the WireGuard Service stays: a pod whose node was
+// away for a while still carries tunnels when it is back, and without its
+// endpoint their UDP flows would be deleted. The next start on the node takes
+// it over.
+func TestDeadMembersCleanupLeavesTheGatewaySlice(t *testing.T) {
+	b, _ := newAcmeBed(t)
+	createLease(t, b.client, "gone", "main-gateway-gone", time.Now())
+	seedSlice(t, b.client, "acme", "gone", "main-gateway-gone", "10.244.2.5")
+	seedGatewaySlice(t, b.client, "gone", "main-gateway-gone", "10.244.2.5")
+	run(t, b.options(&memStore{}))
+
+	require.Eventually(t, func() bool { return sliceGone(b.client, "acme.main-gateway-gone") }, 6*time.Second, sitePoll,
+		"the dead member's slice is still there")
+	assert.False(t, sliceGone(b.client, "main-wireguard.gone"))
+}
+
 // slowDeletes is a clientset whose DeleteCollection of slices waits delay
 // before it reaches the fake API server. A reactor cannot delay it: the fake
 // runs its reactors under a lock that every request takes, so the Lease
@@ -539,27 +610,37 @@ func sliceWritesFrom(client *fake.Clientset, name string, from int) []*discovery
 
 // A pod that restarts on a node has a new name, so the deletes of the other
 // pods, which judged its predecessor dead, never hit its fresh slices
-// (carry-over item 22, Review Focus 4).
+// (carry-over item 22, Review Focus 4). It has a new address too, which it
+// writes into the node's slice of the WireGuard Service in place.
 func TestRestartedPodKeepsItsSlices(t *testing.T) {
-	requireRestartKeepsSlices(t, "gw-old", "gw-new")
+	requireRestartKeepsSlices(t, "gw-old", "gw-new", "10.244.1.99", watch.Modified)
 }
 
 // A container restarted in place keeps the pod's name, but each start has an
 // identity of its own (the name plus a random suffix, see cmd/gateway), so
-// the deletes for its previous start never hit the slices of this one.
+// the deletes for its previous start never hit the slices of this one. The
+// pod keeps its address, at which the remotes reach it from its first moment,
+// so the node's slice of the WireGuard Service stays untouched, and with it the
+// remotes' flows.
 func TestRestartedContainerKeepsItsSlices(t *testing.T) {
-	requireRestartKeepsSlices(t, podName+"-1a2b3c", podName+"-4d5e6f")
+	requireRestartKeepsSlices(t, podName+"-1a2b3c", podName+"-4d5e6f", podIP.String())
 }
 
 // requireRestartKeepsSlices runs the identity current on worker-1, where
 // another pod judged previous dead, and requires that the other pod's
-// deletes for previous never touch the slice current writes.
-func requireRestartKeepsSlices(t *testing.T, previous, current string) {
+// deletes for previous never touch the slice current writes. previous had the
+// address previousIP. wireGuardEvents are what may happen to the node's slice
+// of the WireGuard Service, which current finds as previous left it.
+func requireRestartKeepsSlices(t *testing.T, previous, current, previousIP string,
+	wireGuardEvents ...watch.EventType) {
 	t.Helper()
 	b, acme := newAcmeBed(t)
 	slice := "acme." + current // each start names its slice itself (C45)
 	createLease(t, b.client, workerNode, previous, time.Now())
 	seedSlice(t, b.client, "acme", workerNode, previous, "10.244.1.99")
+	found := seedGatewaySlice(t, b.client, workerNode, previous, previousIP)
+	require.Equal(t, gatewaySlice, found.Name)
+	events := watchSlice(t, b.client, gatewaySlice)
 	// Another pod, on worker-2, judges the member dead before current starts.
 	other := member.New(member.Options{
 		Client: b.client, Namespace: namespace, Gateway: gatewayName, Node: "worker-2", Identity: "gw-other",
@@ -592,6 +673,14 @@ func requireRestartKeepsSlices(t *testing.T, previous, current string) {
 	require.Never(t, func() bool {
 		return sliceGone(b.client, slice) || sliceWrites(b.client, slice) != writes
 	}, 10*time.Second, sitePoll, "the slice of %s was deleted or had to be written again", current)
+	assert.Equal(t, append([]watch.EventType{watch.Added}, wireGuardEvents...), events(),
+		"what happened to the slice of the WireGuard Service")
+	kept, err := getSlice(b.client, gatewaySlice)
+	require.NoError(t, err)
+	assert.Equal(t, []string{podIP.String()}, kept.Endpoints[0].Addresses)
+	if len(wireGuardEvents) == 0 {
+		assert.Equal(t, found, kept, "the same slice, with its UID")
+	}
 	assert.Greater(t, deletes.Load(), int64(10), "the other pod's deletes did not run; the test proves nothing")
 }
 
@@ -631,6 +720,220 @@ func TestReadyWaitsForTheFirstSliceSync(t *testing.T) {
 	assert.True(t, g.Status().Ready)
 	_, err := getSlice(tb.client, acmeSlice)
 	assert.NoError(t, err)
+}
+
+// The pod's endpoint in the WireGuard Service is there, and serves, while the
+// takeover still waits for a listed peer and the pod is not ready: kube-proxy
+// deletes the UDP flows of an endpoint that does not serve, and with them the
+// tunnels that are back already.
+func TestGatewaySliceIsWrittenBeforeTheTakeoverEnds(t *testing.T) {
+	b, acme := newAcmeBed(t)
+	// The listed peer's remote never runs, so the takeover waits for it.
+	opts := b.options(&memStore{state: addrstate.State{Node: workerNode, Peers: []addrstate.PeerState{{
+		PublicKey: acme.pub().String(), Endpoint: acme.source.String(),
+		LastHandshake: time.Now().Add(-10 * time.Second),
+	}}}})
+	opts.Zone = "zone-a"
+	opts.Owner = &metav1.OwnerReference{
+		APIVersion: "dialin.bluedynamics.eu/v1alpha1", Kind: "DialinGateway", Name: gatewayName, UID: "gateway-uid",
+	}
+	g := run(t, opts)
+	require.Eventually(t, func() bool { return !sliceGone(b.client, gatewaySlice) }, time.Second, poll,
+		"no slice of the WireGuard Service")
+
+	require.Equal(t, http.StatusServiceUnavailable, readyzCode(g.g.Handler()))
+	tk := g.status().Takeover
+	require.Equal(t, 1, tk.Listed)
+	require.Zero(t, tk.Recovered)
+	require.False(t, tk.Done, "the takeover has ended; the test proves nothing")
+	s, err := getSlice(b.client, gatewaySlice)
+	require.NoError(t, err)
+	assert.Equal(t, []metav1.OwnerReference{*opts.Owner}, s.OwnerReferences)
+	assert.Equal(t, []discoveryv1.Endpoint{{
+		Addresses: []string{podIP.String()}, NodeName: new(workerNode), Zone: new("zone-a"),
+		Conditions: discoveryv1.EndpointConditions{Ready: new(true), Serving: new(true), Terminating: new(false)},
+	}}, s.Endpoints)
+	assert.Equal(t, []discoveryv1.EndpointPort{{
+		Name: new("wireguard"), Port: new(int32(gwSource.Port())), Protocol: new(corev1.ProtocolUDP),
+	}}, s.Ports)
+}
+
+// dataGate loses the data messages the gateway sends until pass is called,
+// and lets its handshakes through: a restarted gateway takes its peer back,
+// while every dial through the tunnel stays open.
+type dataGate struct {
+	conn.Bind
+	passing atomic.Bool
+	lost    atomic.Int64
+}
+
+func (b *dataGate) Send(bufs [][]byte, ep conn.Endpoint) error {
+	if b.passing.Load() {
+		return b.Bind.Send(bufs, ep)
+	}
+	kept := slices.DeleteFunc(slices.Clone(bufs), func(m []byte) bool { return m[0] == device.MessageTransportType })
+	b.lost.Add(int64(len(bufs) - len(kept)))
+	if len(kept) == 0 {
+		return nil
+	}
+	return b.Bind.Send(kept, ep)
+}
+
+// A pod whose site has no probe result yet is not ready: its endpoint is not
+// ready either, and a rollout that went on would delete the pod on the site's
+// other server and leave the site without a ready endpoint.
+func TestReadyWaitsForTheFirstProbeResults(t *testing.T) {
+	tb := newTestbed(t)
+	store := &memStore{}
+	g1 := establish(t, tb, store)
+	g1.stop(t)
+
+	opts := tb.options(store)
+	// Far above the test's bounds: neither the dial's timeout nor the end of
+	// the wait for the results makes the pod ready.
+	opts.ProbeTimeout = 30 * time.Second
+	path := &dataGate{Bind: opts.Device.Bind}
+	opts.Device.Bind = path
+	g := newGateway(t, opts)
+	h := g.Handler()
+	runGateway(t, g)
+	require.Eventually(t, func() bool {
+		st := g.Status()
+		return st.Takeover.Done && st.Takeover.Recovered == 1
+	}, wgtest.SessionTimeout, poll, "the takeover did not recover the peer")
+	lost := path.lost.Load()
+
+	require.Never(t, func() bool { return readyzCode(h) != http.StatusServiceUnavailable }, 3*time.Second, poll,
+		"ready although the site's first probe has no result")
+	require.True(t, g.Status().Peers[0].CanSend)
+	require.Greater(t, path.lost.Load(), lost, "no dial after the takeover; the test proves nothing")
+	_, err := getSlice(tb.client, acmeSlice)
+	require.NoError(t, err, "the pod holds the peer, so its slice is there")
+	require.False(t, sliceReady(tb.client, acmeSlice))
+
+	// The dial passes once its netstack sends the SYN again.
+	path.passing.Store(true)
+	require.Eventually(t, func() bool { return readyzCode(h) == http.StatusOK }, wgtest.SessionTimeout, poll,
+		"not ready after the dial passed")
+	assert.True(t, sliceReady(tb.client, acmeSlice), "ready before the site's endpoint")
+}
+
+// Every site of which the pod holds a peer counts, wherever it stands in the
+// configuration: a pod holds many sites, and a rollout that goes on costs each
+// one that has no result yet its last ready endpoint.
+func TestReadyWaitsForEveryHeldSite(t *testing.T) {
+	for name, undecidedLast := range map[string]bool{
+		"the site without a result first": false,
+		"the site without a result last":  true,
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, acme := newAcmeBed(t)
+			other := b.addSite(t, "other", otherAddr, otherSource, sitePort(t, "http", 8080))
+			if undecidedLast {
+				slices.Reverse(b.sites.Sites)
+			}
+			// One-way loss: acme's initiations arrive and hold the peer, which
+			// gets no session, so acme gets no probe result.
+			b.net.Drop(gwSource, acme.source, true)
+			// The takeover waits for the other site's peer only.
+			opts := b.options(&memStore{state: addrstate.State{Node: workerNode, Peers: []addrstate.PeerState{{
+				PublicKey: other.pub().String(), Endpoint: other.source.String(),
+				LastHandshake: time.Now().Add(-10 * time.Second),
+			}}}})
+			opts.PeerIdleTimeout = 8 * time.Second // the remote initiates again every 5 s
+			// Far above the test's bounds: the end of the wait for the results
+			// does not make the pod ready.
+			opts.ProbeTimeout = 30 * time.Second
+			g := run(t, opts)
+			h := g.g.Handler()
+			acmePeer := func() gateway.PeerStatus {
+				peers := g.status().Peers
+				return peers[slices.IndexFunc(peers, func(p gateway.PeerStatus) bool { return p.Site == "acme" })]
+			}
+			require.Eventually(t, func() bool { return g.g.ProxyAddr("acme", "http") != nil }, time.Second, poll,
+				"the device did not open")
+			b.startRemote(t, acme).ServeEcho(t, 8080)
+			require.Eventually(t, func() bool { return acmePeer().Held }, 2*time.Second, poll,
+				"the remote's initiations did not hold acme's peer")
+			require.False(t, g.status().Takeover.Done, "the takeover ended before the pod held acme; the test proves nothing")
+
+			b.startRemote(t, other).ServeEcho(t, 8080)
+			require.Eventually(t, func() bool { return g.status().Takeover.Done && sliceReady(b.client, otherSlice) },
+				wgtest.SessionTimeout, poll, "the other site has no first probe result")
+			require.Never(t, func() bool { return readyzCode(h) != http.StatusServiceUnavailable }, 3*time.Second, poll,
+				"ready although acme has no probe result")
+			require.True(t, acmePeer().Held, "the pod let go of acme's peer; the test proves nothing")
+			_, err := getSlice(b.client, acmeSlice)
+			require.NoError(t, err, "the pod holds the peer, so its slice is there")
+			require.False(t, sliceReady(b.client, acmeSlice))
+
+			b.net.Drop(gwSource, acme.source, false)
+			require.Eventually(t, func() bool { return readyzCode(h) == http.StatusOK }, wgtest.SessionTimeout, poll,
+				"not ready after acme's first probe passed")
+			assert.True(t, sliceReady(b.client, acmeSlice), "ready before acme's endpoint")
+		})
+	}
+}
+
+// A site whose service is down holds the pod back for its first probe only:
+// the refused dial is a result.
+func TestReadyDoesNotWaitForAFailingSite(t *testing.T) {
+	tb := newTestbed(t)
+	store := &memStore{}
+	g1 := establish(t, tb, store)
+	g1.stop(t)
+
+	opts := tb.options(store)
+	opts.Sites.Sites[0].Ports[0].TargetPort = probePort + 1 // the remote serves no such port
+	// Far above the test's bounds: the end of the wait for the results does
+	// not make the pod ready.
+	opts.ProbeTimeout = 30 * time.Second
+	g := newGateway(t, opts)
+	h := g.Handler()
+	runGateway(t, g)
+	require.Eventually(t, func() bool {
+		st := g.Status()
+		return st.Takeover.Recovered == 1 && st.Peers[0].Ports[0].Reason == probe.ReasonRefused
+	}, wgtest.SessionTimeout, poll, "the first probe was not refused")
+
+	require.Eventually(t, func() bool { return readyzCode(h) == http.StatusOK }, 2*time.Second, poll,
+		"not ready after the dial was refused")
+	_, err := getSlice(tb.client, acmeSlice)
+	require.NoError(t, err)
+	assert.False(t, sliceReady(tb.client, acmeSlice), "a site whose service refuses is not ready")
+}
+
+// A held peer that never gets a session never gets a probe result: the pod
+// waits for it as long as a first result can take, and then turns ready.
+func TestReadyAfterTheWaitWithoutASession(t *testing.T) {
+	b, acme := newAcmeBed(t)
+	// One-way loss: the remote's initiations arrive and hold the peer, and
+	// nothing the gateway sends reaches the remote.
+	b.net.Drop(gwSource, acme.source, true)
+	opts := b.options(&memStore{state: addrstate.State{Node: workerNode, Peers: []addrstate.PeerState{{
+		PublicKey: acme.pub().String(), Endpoint: acme.source.String(),
+		LastHandshake: time.Now().Add(-10 * time.Second),
+	}}}})
+	opts.PeerIdleTimeout = 8 * time.Second // the remote initiates again every 5 s
+	opts.TakeoverDeadline = 3 * time.Second
+	started := time.Now()
+	g := run(t, opts)
+	require.Eventually(t, func() bool { return g.g.ProxyAddr("acme", "http") != nil }, time.Second, poll,
+		"the device did not open")
+	b.startRemote(t, acme)
+	require.Eventually(t, func() bool { return g.status().Peers[0].Held }, 2*time.Second, poll,
+		"the remote's initiations did not hold the peer")
+	require.Less(t, time.Since(started), opts.TakeoverDeadline,
+		"held only after the takeover allowed readiness; the test proves nothing")
+
+	// Two rounds of the probe loop and the probe timeout.
+	waitEnds := started.Add(opts.TakeoverDeadline + 2*time.Second + opts.ProbeTimeout)
+	g.waitReady(t, time.Until(waitEnds)+time.Second)
+	assert.False(t, time.Now().Before(waitEnds), "ready %v before the wait ended", time.Until(waitEnds))
+	p := g.status().Peers[0]
+	assert.True(t, p.Held)
+	assert.False(t, p.CanSend, "the peer has a session; the test proves nothing")
+	assert.False(t, sliceReady(b.client, acmeSlice))
 }
 
 // The pod saves the address state once the takeover has ended, also while

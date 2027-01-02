@@ -100,8 +100,6 @@ func podsName(gateway string) string { return gateway + "-gateway" }
 // DaemonSetName is the name of the gateway's DaemonSet.
 func DaemonSetName(gateway string) string { return podsName(gateway) }
 
-func wireGuardServiceName(gateway string) string { return gateway + "-wireguard" }
-
 // objectMeta names an object of gw and gives it the gateway's labels.
 func objectMeta(gw *v1alpha1.DialinGateway, name string) metav1.ObjectMeta {
 	return metav1.ObjectMeta{Name: name, Namespace: gw.Namespace, Labels: gatewayLabels(gw)}
@@ -156,7 +154,7 @@ func DaemonSet(in GatewayInputs) *appsv1.DaemonSet {
 			field("POD_IP", "status.podIP"),
 		},
 		Ports: []corev1.ContainerPort{
-			{Name: "wireguard", ContainerPort: wireGuardPort, Protocol: corev1.ProtocolUDP},
+			{Name: epslices.GatewayPortName, ContainerPort: wireGuardPort, Protocol: corev1.ProtocolUDP},
 			{Name: "status", ContainerPort: statusPort, Protocol: corev1.ProtocolTCP},
 			{Name: "metrics", ContainerPort: metricsPort, Protocol: corev1.ProtocolTCP},
 		},
@@ -292,21 +290,23 @@ func RoleBinding(gw *v1alpha1.DialinGateway) *rbacv1.RoleBinding {
 
 // WireGuardService is the UDP Service remote sites dial. With
 // externalTrafficPolicy Local a datagram that reaches a node goes to the pod
-// on that node only, so a remote stays with the pod it dialled;
-// publishNotReadyAddresses lets the datagrams reach a pod while its restart
-// takeover still holds it unready.
+// on that node only, so a remote stays with the pod it dialled. It has no
+// selector: each gateway pod writes an EndpointSlice of its own, which keeps
+// the pod's endpoint serving while the pod is not ready, so that kube-proxy
+// leaves its tunnels alone. The label keeps the control plane from mirroring
+// the Endpoints object that is left when the Service of an earlier version
+// loses its selector: the slice made from it would name the pods a second time.
 func WireGuardService(gw *v1alpha1.DialinGateway) *corev1.Service {
-	meta := objectMeta(gw, wireGuardServiceName(gw.Name))
+	meta := objectMeta(gw, epslices.GatewayServiceName(gw.Name))
+	meta.Labels[discoveryv1.LabelSkipMirror] = "true"
 	meta.Annotations = maps.Clone(gw.Spec.Service.Annotations)
 	return &corev1.Service{
 		ObjectMeta: meta,
 		Spec: corev1.ServiceSpec{
-			Type:                     deref(gw.Spec.Service.Type),
-			ExternalTrafficPolicy:    corev1.ServiceExternalTrafficPolicyLocal,
-			PublishNotReadyAddresses: true,
-			Selector:                 podSelector(gw),
+			Type:                  deref(gw.Spec.Service.Type),
+			ExternalTrafficPolicy: corev1.ServiceExternalTrafficPolicyLocal,
 			Ports: []corev1.ServicePort{{
-				Name:       "wireguard",
+				Name:       epslices.GatewayPortName,
 				Protocol:   corev1.ProtocolUDP,
 				Port:       wireGuardPort,
 				TargetPort: intstr.FromInt32(wireGuardPort),

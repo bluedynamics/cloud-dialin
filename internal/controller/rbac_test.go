@@ -42,14 +42,34 @@ func covers(rule, want rbacv1.PolicyRule) bool {
 	return has(rule.APIGroups, want.APIGroups) && has(rule.Resources, want.Resources) && has(rule.Verbs, want.Verbs) && namesOK
 }
 
-// TestControllerHoldsWhatItGrants checks K2: the API server refuses a Role
-// whose writer lacks one of its permissions, so the ClusterRole the markers
-// generate must hold every permission of the gateway's Role.
-func TestControllerHoldsWhatItGrants(t *testing.T) {
+// controllerRole returns the controller's ClusterRole, which the markers
+// generate.
+func controllerRole(t *testing.T) rbacv1.ClusterRole {
+	t.Helper()
 	raw, err := os.ReadFile("../../config/rbac/role.yaml")
 	require.NoError(t, err)
 	var cr rbacv1.ClusterRole
 	require.NoError(t, yaml.Unmarshal(raw, &cr))
+	return cr
+}
+
+// The controller reads the Endpoints object of a WireGuard Service by its name
+// and does nothing else with any.
+func TestControllerOnlyGetsEndpoints(t *testing.T) {
+	var verbs []string
+	for _, r := range controllerRole(t).Rules {
+		if slices.Contains(r.APIGroups, "") && slices.Contains(r.Resources, "endpoints") {
+			verbs = append(verbs, r.Verbs...)
+		}
+	}
+	assert.Equal(t, []string{"get"}, verbs)
+}
+
+// TestControllerHoldsWhatItGrants checks K2: the API server refuses a Role
+// whose writer lacks one of its permissions, so the ClusterRole the markers
+// generate must hold every permission of the gateway's Role.
+func TestControllerHoldsWhatItGrants(t *testing.T) {
+	cr := controllerRole(t)
 
 	gw := newGateway("default", 30000)
 	role := render.Role(render.GatewayInputs{

@@ -243,15 +243,13 @@ func TestGatewayCreatesItsObjects(t *testing.T) {
 
 	assert.Equal(t, corev1.ServiceTypeNodePort, svc.Spec.Type)
 	assert.Equal(t, corev1.ServiceExternalTrafficPolicyLocal, svc.Spec.ExternalTrafficPolicy)
-	assert.True(t, svc.Spec.PublishNotReadyAddresses)
+	assert.False(t, svc.Spec.PublishNotReadyAddresses)
 	assert.Equal(t, []corev1.ServicePort{{
 		Name: "wireguard", Protocol: corev1.ProtocolUDP, Port: 51820,
 		TargetPort: intstr.FromInt32(51820), NodePort: 31820,
 	}}, svc.Spec.Ports)
-	require.NotEmpty(t, svc.Spec.Selector)
-	for k, v := range svc.Spec.Selector {
-		assert.Equal(t, v, ds.Spec.Template.Labels[k], "the Service selects the gateway's pods: label %s", k)
-	}
+	assert.Empty(t, svc.Spec.Selector, "the gateway pods' EndpointSlices attach by name")
+	assert.Equal(t, "true", svc.Labels["endpointslice.kubernetes.io/skip-mirror"])
 
 	assert.Equal(t, []rbacv1.Subject{{Kind: "ServiceAccount", Name: "main-gateway", Namespace: ns}}, rb.Subjects)
 	assert.Equal(t, rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "main-gateway"}, rb.RoleRef)

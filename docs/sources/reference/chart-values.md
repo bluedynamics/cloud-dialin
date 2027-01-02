@@ -26,14 +26,14 @@ See {ref}`install-cert-manager` and {ref}`install-chart`.
 |---|---|---|---|
 | `replicaCount` | integer | `2` | Controller replicas. One is active through leader election. |
 | `image.controller.repository` | string | `ghcr.io/bluedynamics/cloud-dialin-controller` | Image of the controller. |
-| `image.controller.tag` | string | `""` | Image tag. An empty tag selects the chart's `appVersion`. |
+| `image.controller.tag` | string | `""` | Image tag. An empty tag selects the chart's `appVersion`. The tag must name the same version as `image.gateway.tag`. |
 | `image.controller.pullPolicy` | string | `IfNotPresent` | Pull policy. One of `Always`, `IfNotPresent`, or `Never`. |
 | `image.gateway.repository` | string | `ghcr.io/bluedynamics/cloud-dialin-gateway` | Image of the gateway pods that the controller creates. |
-| `image.gateway.tag` | string | `""` | Image tag. An empty tag selects the chart's `appVersion`. |
+| `image.gateway.tag` | string | `""` | Image tag. An empty tag selects the chart's `appVersion`. The tag must name the same version as `image.controller.tag`. See the warning in {ref}`install-upgrade`. |
 | `imagePullSecrets` | array | `[]` | Pull secrets of the controller pods. |
 | `nameOverride` | string | `""` | Replaces the chart name in resource names. |
 | `fullnameOverride` | string | `""` | Replaces the full resource name. |
-| `resources` | object | requests 10m CPU and 64Mi memory, limits 500m CPU and 128Mi memory | Resource requests and limits of the controller. |
+| `resources` | object | requests 10m CPU and 96Mi memory, limits 500m CPU and 192Mi memory | Resource requests and limits of the controller. |
 | `nodeSelector` | object | `{}` | Node selector of the controller pods. |
 | `tolerations` | array | `[]` | Tolerations of the controller pods. |
 | `affinity` | object | `{}` | Affinity of the controller pods. |

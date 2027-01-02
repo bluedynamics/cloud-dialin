@@ -33,7 +33,8 @@ In the `DialinSite`, each replica is one {term}`peer`.
 Each peer has a tunnel of its own.
 
 A stock WireGuard client dials one endpoint for each `[Peer]` section of its configuration.
-A remote has one tunnel to one {term}`gateway server`.
+A WireGuard interface of a remote has one tunnel to one {term}`gateway server`.
+One remote host can run two such interfaces, as in {ref}`spread-peers-over-zones-one-host`.
 A gateway server is a node that runs a pod of the gateway.
 With the default NodePort Service, each gateway server has its own fixed public address.
 The remote's configuration names that address.
@@ -224,12 +225,16 @@ After that time, the remote's session has expired.
 The remote then starts a new handshake by itself.
 The pod answers it.
 
-The pod reports ready when every recorded peer is back, or after 30 seconds.
-It also waits for one successful sync of its endpoint slices.
-A rollout moves on to the next server only then.
+The takeover allows the pod to report ready when every recorded peer is back, or after 30 seconds.
+The pod then waits for the first probe results of its sites, for at most 4 seconds with the default settings.
+It reports ready when a sync has written the results that it has by then into the endpoint slices of its sites.
+A failed probe is a result too.
+A site whose service is down does not hold the pod back.
+A rollout moves on to the next server only when the pod reports ready.
 Readiness does not end the takeover.
 The pod keeps waiting for each recorded peer until that peer's 3 minutes have passed.
 The UDP Service sends datagrams to the pod before the pod is ready.
+{ref}`finding-a-gateway-pod-wireguard` explains how the pod arranges that.
 
 The pod saves its address state every 5 seconds when the state has changed.
 It saves the state once more when it shuts down.
@@ -312,7 +317,7 @@ The recommended setup gives each peer of a site a server in another zone.
 **Rollout.**
 The gateway's DaemonSet replaces one pod at a time.
 The old pod drains first.
-It deletes its endpoint slices at once.
+It deletes the endpoint slices of its sites at once.
 Its tunnels and site ports keep working until 5 seconds after the signal.
 The cluster's data plane drops the pod meanwhile.
 Running calls then get up to 20 seconds to finish.
@@ -320,13 +325,21 @@ The pod saves its address state once more and exits.
 {ref}`gateway-pod-shutdown` lists the steps.
 The new pod takes the tunnels back with the restart takeover.
 The rollout waits until the new pod reports ready.
+At that time, the site slices of the new pod carry the first probe results of its sites, unless the wait for them ended first.
+The next server to restart can be the other server of a site.
+When the site passes its probes, its Service already has a ready endpoint on the new pod.
 A site with peers on other servers keeps serving during the rollout.
 A site whose peers all sit on the restarting server has no gateway pod until the takeover.
+
+A node that returns from an outage during a rollout is an exception.
+Kubernetes can then replace the pod on a second server while the returned node has no ready pod.
+It can also replace that pod when the returned node's new pod is ready and its remotes are not back yet.
+A site with one peer on each of these two servers can lose calls.
 
 **Server outage.**
 A node that fails gives its pod no drain.
 The pod's member Lease expires.
-The other gateway pods and the controller then delete the pod's slices.
+The other gateway pods and the controller then delete the pod's site slices.
 Callers stop reaching the pod after about 12 seconds.
 {ref}`finding-a-gateway-pod-dead-members` explains the cleanup.
 The gateway reports `Degraded` with the reason `MemberDown`.
@@ -344,7 +357,7 @@ The new pod answers them.
 A zone outage is a server outage on every server of the zone at once.
 Sites whose condition `ZoneRedundant` is true keep running.
 The controller may run in the failed zone.
-The gateway pods in the other zones delete the dead pods' slices without waiting for it.
+The gateway pods in the other zones delete the dead pods' site slices without waiting for it.
 A gateway pod also starts and serves without the controller once its node's entry exists in the gateway's status.
 
 (redundancy-model-trade-offs)=

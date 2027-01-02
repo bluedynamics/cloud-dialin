@@ -389,10 +389,10 @@ func awaitEndpoint(ctx context.Context, endpoint func() (source.Endpoint, bool),
 	}
 }
 
-// gatewayOwner is the owner reference to the gateway that the Lease and the
-// address-state ConfigMap get, nil without a UID. It does not block the
-// gateway's deletion, which would need update permission on the gateway's
-// finalizers (K3).
+// gatewayOwner is the owner reference to the gateway that the Lease, the
+// address-state ConfigMap and the slice of the WireGuard Service get, nil
+// without a UID. It does not block the gateway's deletion, which would need
+// update permission on the gateway's finalizers (K3).
 func gatewayOwner(name string, uid types.UID) *metav1.OwnerReference {
 	if uid == "" {
 		return nil

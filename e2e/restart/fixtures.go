@@ -18,11 +18,16 @@ limitations under the License.
 
 // Package restart tests the gateway in a kind cluster: how fast a restarted
 // gateway pod gets the tunnel of a NAT'd remote back (make test-restart), how
-// callers reach the remotes' site through it (make test-dataplane), and how
-// the controller follows site changes, limits the callers and reports the
-// tunnels (make test-controller). The tests set the gateway up through the
-// API: the controller, deployed by make e2e-deploy, renders its pods and
-// objects.
+// callers reach the remotes' site through it (make test-dataplane), how the
+// controller follows site changes, limits the callers and reports the
+// tunnels (make test-controller), how a pod's EndpointSlice follows a
+// restart of its container (make test-slices), and how sites get through a
+// zone outage, a rollout and a dead remote host (make test-zones). Two
+// measurements run on demand: how a tunnel settles after its remote moved or
+// lost packets (make test-stickiness), and the controller's memory at the
+// capacity target (make test-controller-memory). The tests set the gateway
+// up through the API: the controller, deployed by make e2e-deploy, renders
+// its pods and objects.
 package restart
 
 import (
@@ -32,6 +37,7 @@ import (
 	"net/netip"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -73,6 +79,9 @@ const (
 	controllerName      = "cloud-dialin-controller"
 	controllerReplicas  = 1
 	controllerSelector  = "app.kubernetes.io/name=cloud-dialin,app.kubernetes.io/component=controller"
+	// controllerLeaseName names the Lease of the controller's leader election
+	// (LeaderElectionID in cmd/controller).
+	controllerLeaseName = "dialin.bluedynamics.eu"
 
 	gatewayLabel = "dialin.bluedynamics.eu/gateway"
 	gatewayNodes = 4
@@ -84,6 +93,13 @@ const (
 	nodePort      = 31820
 	statusPort    = 8080
 	metricsPort   = 9090
+
+	// The second gateway of soloGateway, with a key and a NodePort of its own,
+	// and its site.
+	soloGatewayName   = "solo"
+	soloKeySecretName = "solo-key"
+	soloNodePort      = 31821
+	soloSiteName      = "lone"
 
 	gatewayTunnelAddress = "10.33.0.1"
 	gatewayTunnelPrefix  = "/24"
@@ -127,9 +143,14 @@ var sitePorts = []sitePort{
 var otherSitePorts = sitePorts[:1:1]
 
 // podLabels select the gateway pods the controller renders.
-var podLabels = map[string]string{
-	"app.kubernetes.io/name":     "cloud-dialin-gateway",
-	"app.kubernetes.io/instance": gatewayName,
+var podLabels = podLabelsOf(gatewayName)
+
+// podLabelsOf returns the labels that select the pods of gateway.
+func podLabelsOf(gateway string) map[string]string {
+	return map[string]string{
+		"app.kubernetes.io/name":     "cloud-dialin-gateway",
+		"app.kubernetes.io/instance": gateway,
+	}
 }
 
 // setLoggerOnce gives controller-runtime its logger once per test binary.
@@ -141,6 +162,8 @@ type harness struct {
 	remoteImage  string // the image of the remotes and of the pods that call the site
 	cs           kubernetes.Interface
 	api          client.Client    // for the DialinGateway and the DialinSite
+	gateway      string           // the gateway whose pods the tests restart
+	gatewayPub   wgdev.Key        // the public key of the gateway, which the remotes' peer has
 	gatewayPorts map[string]int32 // the site's gateway port per port name, from its status
 	worker1      string           // the node whose gateway pod the tests restart
 	worker1IP    netip.Addr       // its InternalIP: the gateway's public address and remote A's endpoint
@@ -157,7 +180,8 @@ type harness struct {
 // remote is one NAT'd remote of the site, a docker container on network kind.
 type remote struct {
 	name       string // the container's name
-	node       string // the node whose NodePort it dials
+	node       string // the node it dials
+	nodePort   int    // the gateway's NodePort it dials there
 	address    string // its tunnel address
 	body       string // the text its HTTP servers answer
 	allowedIPs string // its allowed IPs of the gateway peer; "" for the image's default
@@ -170,9 +194,26 @@ func newRemote(t *testing.T, name, node, address, body, allowedIPs string) *remo
 	t.Helper()
 	key := generateKey(t)
 	return &remote{
-		name: name, node: node, address: address, body: body, allowedIPs: allowedIPs,
+		name: name, node: node, nodePort: nodePort, address: address, body: body, allowedIPs: allowedIPs,
 		key: key, pub: key.PublicKey(),
 	}
+}
+
+// newHarness returns the test's view of the cluster without a change to it:
+// the clients, the node names, worker-1's address and the CNI.
+func newHarness(t *testing.T) *harness {
+	t.Helper()
+	cluster := requireEnv(t, "KIND_CLUSTER")
+	remoteImage := requireEnv(t, "REMOTE_IMG")
+	cs, api := newClients(t, cluster)
+	h := &harness{
+		cluster: cluster, remoteImage: remoteImage, cs: cs, api: api, gateway: gatewayName,
+		worker1: cluster + "-worker", worker2: cluster + "-worker2", worker3: cluster + "-worker3",
+		worker4: cluster + "-worker4",
+	}
+	h.worker1IP = h.nodeIP(t, h.worker1)
+	h.cilium = h.hasCilium(t)
+	return h
 }
 
 // setup creates the namespace afresh with the gateway's key Secret, the
@@ -186,24 +227,23 @@ func newRemote(t *testing.T, name, node, address, body, allowedIPs string) *remo
 // inspection until the next run.
 func setup(t *testing.T) *harness {
 	t.Helper()
-	cluster := requireEnv(t, "KIND_CLUSTER")
-	remoteImage := requireEnv(t, "REMOTE_IMG")
-	cs, api := newClients(t, cluster)
-	h := &harness{
-		cluster: cluster, remoteImage: remoteImage, cs: cs, api: api,
-		worker1: cluster + "-worker", worker2: cluster + "-worker2", worker3: cluster + "-worker3",
-		worker4: cluster + "-worker4",
-	}
-	h.worker1IP = h.nodeIP(t, h.worker1)
-	h.cilium = h.hasCilium(t)
+	h := newHarness(t)
 	h.remoteA = newRemote(t, "dialin-remote", h.worker1, "10.33.0.5", "remote-a", isolationAllowedIPs)
 	h.remoteB = newRemote(t, "dialin-remote-b", h.worker3, "10.33.0.6", "remote-b", "")
 	h.remoteC = newRemote(t, "dialin-remote-c", h.worker4, "10.33.0.7", "remote-c", "")
 	gatewayKey := generateKey(t)
+	h.gatewayPub = gatewayKey.PublicKey()
 
 	for _, r := range h.remotes() {
 		// A leftover remote is from an earlier run.
 		_, _ = docker(t.Context(), "rm", "-f", r.name)
+	}
+	// A run that go test ended at its timeout ran no cleanup and leaves the
+	// nodes it paused frozen.
+	for _, node := range h.workers() {
+		if err := unpauseNode(t.Context(), node); err != nil {
+			t.Fatal(err)
+		}
 	}
 	// A control case that ended before its cleanup leaves the controller
 	// scaled to 0.
@@ -211,19 +251,19 @@ func setup(t *testing.T) *harness {
 		t.Fatal(err)
 	}
 	h.recreateNamespace(t, namespace)
-	h.createKeySecret(t, gatewayKey)
+	h.createKeySecret(t, keySecretName, gatewayKey)
 	h.annotateGatewayNodes(t)
 	h.createGateway(t)
-	h.create(t, newSite(siteName, []*remote{h.remoteA, h.remoteB}, sitePorts))
+	h.create(t, newSite(siteName, remotePeers(h.remoteA, h.remoteB), sitePorts))
 	h.createPod(t, namespace, callerName, nil, h.worker2)
 	h.gatewayPorts = h.waitSiteAccepted(t, siteName, sitePorts)
-	h.create(t, newSite(otherSiteName, []*remote{h.remoteC}, otherSitePorts))
+	h.create(t, newSite(otherSiteName, remotePeers(h.remoteC), otherSitePorts))
 	otherPorts := h.waitSiteAccepted(t, otherSiteName, otherSitePorts)
 	if err := h.waitRollout(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	for _, r := range h.remotes() {
-		h.startRemote(t, r, gatewayKey.PublicKey())
+		h.startRemote(t, r, h.gatewayPub)
 	}
 	h.waitPodRunning(t, namespace, callerName)
 	p := h.waitProbeOK(t, 60*time.Second)
@@ -231,6 +271,71 @@ func setup(t *testing.T) *harness {
 		"worker-1's gateway reports endpoint %s, probeOK",
 		namespace, h.worker1, h.worker1IP, h.gatewayPorts, otherPorts, h.remoteA.ip, p.Endpoint)
 	return h
+}
+
+// restarting returns a view of h in which node is the node whose gateway pod
+// the test restarts, for the helpers of the restart tests and the
+// diagnostics, which look at worker1. It is for these only: the view's
+// workers no longer include worker-1.
+func (h *harness) restarting(t *testing.T, node string) *harness {
+	t.Helper()
+	view := *h
+	view.worker1, view.worker1IP = node, h.nodeIP(t, node)
+	return &view
+}
+
+// soloGateway creates a second gateway whose nodeSelector matches worker-2
+// alone, so that its WireGuard Service has one pod's endpoint and no other
+// (K47). It has a key and a NodePort of its own and the site lone with one
+// remote, which dials worker-2; no remote of the setup does. It returns the
+// view of h in which the second gateway's pod is the one the test restarts
+// and its remote is remote A, once that pod reports the remote with ProbeOK.
+// The gateway and its site are removed when the test ends.
+func (h *harness) soloGateway(t *testing.T) *harness {
+	t.Helper()
+	solo := h.restarting(t, h.worker2)
+	solo.gateway = soloGatewayName
+	key := generateKey(t)
+	solo.gatewayPub = key.PublicKey()
+	r := newRemote(t, "dialin-remote-j", h.worker2, "10.33.0.80", "remote-j", "")
+	r.nodePort = soloNodePort
+	solo.remoteA = r
+	// A leftover remote is from an earlier run.
+	_, _ = docker(t.Context(), "rm", "-f", r.name)
+
+	gw := &v1alpha1.DialinGateway{
+		Name:      soloGatewayName,
+		Namespace: namespace,
+		Spec: v1alpha1.DialinGatewaySpec{
+			NodeSelector:        map[string]string{corev1.LabelHostname: h.worker2},
+			TunnelAddress:       gatewayTunnelAddress + gatewayTunnelPrefix,
+			Service:             v1alpha1.GatewayService{NodePort: new(int32(soloNodePort))},
+			PrivateKeySecretRef: &corev1.LocalObjectReference{Name: soloKeySecretName},
+			Probe:               v1alpha1.ProbeSpec{Interval: &metav1.Duration{Duration: probeInterval}},
+		},
+	}
+	site := newSite(soloSiteName, remotePeers(r), sitePorts)
+	site.Spec.GatewayRef.Name = soloGatewayName
+	t.Cleanup(func() {
+		// t.Context() has ended by now.
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		for _, obj := range []client.Object{site, gw} {
+			if err := h.api.Delete(ctx, obj); client.IgnoreNotFound(err) != nil {
+				t.Errorf("delete %T %s: %v", obj, obj.GetName(), err)
+			}
+		}
+	})
+	h.createKeySecret(t, soloKeySecretName, key)
+	h.create(t, gw)
+	h.create(t, site)
+	ports := h.waitSiteAccepted(t, soloSiteName, sitePorts)
+	pod := solo.waitNewRunningPod(t, h.worker2, "") // no pod has an empty UID
+	h.startRemote(t, r, solo.gatewayPub)
+	p := solo.waitProbeOK(t, 60*time.Second)
+	t.Logf("setup: gateway %s has the one pod %s on %s, NodePort %d; gateway ports of %s: %v, remote at %s, "+
+		"endpoint %s, probeOK", soloGatewayName, pod.Name, h.worker2, soloNodePort, soloSiteName, ports, r.ip, p.Endpoint)
+	return solo
 }
 
 // newClients returns the clients for the context of the kind cluster: one
@@ -266,6 +371,29 @@ func newClients(t *testing.T, cluster string) (kubernetes.Interface, client.Clie
 }
 
 func (h *harness) remotes() []*remote { return []*remote{h.remoteA, h.remoteB, h.remoteC} }
+
+// workers returns the gateway nodes, worker-1 first.
+func (h *harness) workers() []string { return []string{h.worker1, h.worker2, h.worker3, h.worker4} }
+
+// shortNode returns a gateway node's name as the logs and the measure: lines
+// print it, "worker-1" to "worker-4". The nodes' own names carry the
+// cluster's name, which differs from CNI to CNI. Another name stays as it
+// is.
+func (h *harness) shortNode(node string) string {
+	if i := slices.Index(h.workers(), node); i >= 0 {
+		return fmt.Sprintf("worker-%d", i+1)
+	}
+	return node
+}
+
+// shortNodes returns nodes, each named as shortNode names it.
+func (h *harness) shortNodes(nodes []string) []string {
+	short := make([]string, 0, len(nodes))
+	for _, node := range nodes {
+		short = append(short, h.shortNode(node))
+	}
+	return short
+}
 
 func requireEnv(t *testing.T, name string) string {
 	t.Helper()
@@ -343,17 +471,17 @@ func (h *harness) recreateNamespace(t *testing.T, name string) {
 	}
 }
 
-// createKeySecret creates the Secret the DialinGateway refers to, with the
-// gateway's private key as `wg genkey` prints it.
-func (h *harness) createKeySecret(t *testing.T, key wgdev.PrivateKey) {
+// createKeySecret creates the Secret name that a DialinGateway refers to,
+// with the gateway's private key as `wg genkey` prints it.
+func (h *harness) createKeySecret(t *testing.T, name string, key wgdev.PrivateKey) {
 	t.Helper()
 	secret := &corev1.Secret{
-		Name:       keySecretName,
+		Name:       name,
 		Namespace:  namespace,
 		StringData: map[string]string{"privateKey": key.Base64()},
 	}
 	if _, err := h.cs.CoreV1().Secrets(namespace).Create(t.Context(), secret, metav1.CreateOptions{}); err != nil {
-		t.Fatalf("create key Secret %s: %v", keySecretName, err)
+		t.Fatalf("create key Secret %s: %v", name, err)
 	}
 }
 
@@ -400,13 +528,23 @@ func (h *harness) createGateway(t *testing.T) {
 	})
 }
 
-// newSite returns the DialinSite name of the gateway with a peer per remote
-// and the ports.
-func newSite(name string, remotes []*remote, ports []sitePort) *v1alpha1.DialinSite {
-	peers := make([]v1alpha1.SitePeer, 0, len(remotes))
-	for _, r := range remotes {
-		peers = append(peers, v1alpha1.SitePeer{PublicKey: r.pub.String(), Address: r.address})
+// sitePeer returns r's peer in a DialinSite.
+func (r *remote) sitePeer() v1alpha1.SitePeer {
+	return v1alpha1.SitePeer{PublicKey: r.pub.String(), Address: r.address}
+}
+
+// remotePeers returns a site's peers for the remotes rs.
+func remotePeers(rs ...*remote) []v1alpha1.SitePeer {
+	peers := make([]v1alpha1.SitePeer, 0, len(rs))
+	for _, r := range rs {
+		peers = append(peers, r.sitePeer())
 	}
+	return peers
+}
+
+// newSite returns the DialinSite name of the gateway with the peers and the
+// ports.
+func newSite(name string, peers []v1alpha1.SitePeer, ports []sitePort) *v1alpha1.DialinSite {
 	specPorts := make([]v1alpha1.SitePort, 0, len(ports))
 	for _, p := range ports {
 		specPorts = append(specPorts, v1alpha1.SitePort{Name: p.name, Port: p.servicePort, TargetPort: p.targetPort})
@@ -509,8 +647,8 @@ func (h *harness) waitRollout(ctx context.Context) error {
 	return nil
 }
 
-// startRemote starts the NAT'd remote r on docker network kind, dialling the
-// NodePort of r's node, and removes it when the test ends.
+// startRemote starts the NAT'd remote r on docker network kind, dialling
+// r's NodePort on r's node, and removes it when the test ends.
 func (h *harness) startRemote(t *testing.T, r *remote, gatewayPub wgdev.Key) {
 	t.Helper()
 	t.Cleanup(func() {
@@ -520,7 +658,7 @@ func (h *harness) startRemote(t *testing.T, r *remote, gatewayPub wgdev.Key) {
 		}
 	})
 	ctx := t.Context()
-	endpoint := netip.AddrPortFrom(h.nodeIP(t, r.node), nodePort).String()
+	endpoint := netip.AddrPortFrom(h.nodeIP(t, r.node), uint16(r.nodePort)).String()
 	args := []string{"run", "-d", "--name", r.name, "--privileged", "--network", "kind",
 		"-e", "REMOTE_PRIVATE_KEY=" + r.key.Base64(),
 		"-e", "GATEWAY_PUBLIC_KEY=" + gatewayPub.String(),

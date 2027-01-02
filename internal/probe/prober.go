@@ -102,6 +102,7 @@ type entry struct {
 
 	// The fields below are guarded by Prober.mu.
 	probed      bool
+	dialed      bool      // a probe that dialed has ended since the pod holds the peer
 	running     bool      // a probe of the entry runs
 	next        time.Time // when the entry's next probe is due
 	passing     bool
@@ -343,7 +344,7 @@ func (p *Prober) due() []*entry {
 			if e.probed || e.passing {
 				p.setPassing(e, false, "not held", nil)
 			}
-			e.probed = false
+			e.probed, e.dialed = false, false
 			continue
 		}
 		if e.running {
@@ -399,6 +400,7 @@ func (p *Prober) probe(ctx context.Context, e *entry) {
 		// the port pass again.
 		return
 	}
+	e.dialed = e.dialed || reason != ReasonNoSession
 	e.lastAt = p.opts.Now()
 	e.lastReason = reason
 	log := p.opts.Logger.With("site", e.site, "port", e.port,
@@ -490,6 +492,45 @@ func (p *Prober) SiteReady(s sites.Site) bool {
 		}
 	}
 	return len(s.Ports) > 0
+}
+
+// SiteDecided reports whether the site s.Name has its first probe results:
+// every port s lists passes at some held peer, or has a result at every peer
+// of s that the pod holds. A result is a probe that dialed since the pod
+// holds the peer, whether the dial passed or failed. A probe without a session
+// is none: a newly held peer's first probe often finds no session, which says
+// nothing about the service. A site without ports is decided. Like Passing,
+// it learns at the next tick that the pod let go of a peer.
+func (p *Prober) SiteDecided(s sites.Site) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, port := range s.Ports {
+		if !anyPassing(p.bySite[s.Name][port.Name]) && !p.dialedAtHeld(s.Peers, port.Name) {
+			return false
+		}
+	}
+	return true
+}
+
+// dialedAtHeld reports whether the port has a result at every one of the
+// peers that the pod holds. The caller holds p.mu.
+func (p *Prober) dialedAtHeld(peers []sites.Peer, port string) bool {
+	for _, peer := range peers {
+		if !p.holder.Held(peer.PublicKey) {
+			continue
+		}
+		if e, ok := p.byKey[entryKey{peer.PublicKey, port}]; !ok || !e.dialed {
+			return false
+		}
+	}
+	return true
+}
+
+// FirstResultWait returns how long to wait for the first probe results of the
+// peers the pod holds: a round that can come before a peer's session, a second
+// one that dials, and the dial's timeout.
+func (p *Prober) FirstResultWait() time.Duration {
+	return 2*runPeriod + p.opts.Timeout
 }
 
 // anyPassing reports whether one of the entries passes. The caller holds

@@ -134,6 +134,7 @@ e2e-cluster: kind helm ## Create the kind cluster for CNI=kindnet|cilium, instal
 	$(KIND) create cluster --name $(KIND_CLUSTER) --image $(KIND_NODE_IMAGE) --config e2e/setup/kind-$(CNI).yaml
 	if [ "$(CNI)" = cilium ]; then CILIUM_VERSION=$(CILIUM_VERSION) HELM="$(HELM)" e2e/setup/install-cilium.sh $(KIND_CLUSTER); fi
 	CERT_MANAGER_VERSION=$(CERT_MANAGER_VERSION) e2e/setup/install-cert-manager.sh $(KIND_CLUSTER)
+	e2e/setup/pin-dns.sh $(KIND_CLUSTER)
 	for img in $(GATEWAY_IMG) $(PREGATE_IMG); do \
 		if $(CONTAINER_TOOL) image inspect $$img >/dev/null 2>&1; then \
 			$(KIND) load docker-image $$img --name $(KIND_CLUSTER); \
@@ -151,6 +152,13 @@ E2E_RESTART_TESTS = TestRestart
 E2E_DATAPLANE_TESTS = TestService|TestIsolation|TestDrain|TestNodeOutage|TestLargeDownload
 E2E_CONTROLLER_TESTS = TestChanging|TestCallers|TestSiteStatus
 E2E_SLICE_TESTS = TestContainerRestart|TestTwoSlices
+E2E_ZONE_TESTS = TestZone|TestRollout|TestTwoInterfaces|TestCrosswise
+# The stickiness measurements; test-e2e leaves them out.
+E2E_STICKINESS_TESTS = TestMove|TestPacketLoss
+# The controller's memory at the capacity target; test-e2e leaves it out.
+E2E_MEMORY_TESTS = TestControllerMemory
+# The measurements of a rollout's hand-overs, of the data plane's lag and of a returning node; test-e2e leaves them out.
+E2E_MEASURE_TESTS = TestMeasure
 
 # e2e-go-test loads the controller, the gateway and the remote image, which
 # the caller pod runs, into the cluster, deploys the controller (e2e-deploy),
@@ -178,9 +186,30 @@ test-controller: kind lint-e2e docker-build docker-build-gateway e2e-remote-imag
 test-slices: kind lint-e2e docker-build docker-build-gateway e2e-remote-image ## Run the slice tests (container restart in place, two slices for one pod) in the CNI=kindnet|cilium cluster.
 	$(call e2e-go-test,$(E2E_SLICE_TESTS),20m)
 
+.PHONY: test-zones
+test-zones: kind lint-e2e docker-build docker-build-gateway e2e-remote-image ## Run the zone tests (zone outage, rollouts, two interfaces, crosswise hosts) in the CNI=kindnet|cilium cluster.
+	$(call e2e-go-test,$(E2E_ZONE_TESTS),40m)
+
+.PHONY: test-stickiness
+test-stickiness: kind lint-e2e docker-build docker-build-gateway e2e-remote-image ## Measure how a tunnel settles after its remote moves to another gateway server and how it recovers after packet loss (on demand, not part of test-e2e) in the CNI=kindnet|cilium cluster.
+	$(call e2e-go-test,$(E2E_STICKINESS_TESTS),30m)
+
+.PHONY: test-controller-memory
+test-controller-memory: kind lint-e2e docker-build docker-build-gateway e2e-remote-image ## Measure the controller's memory with 500 sites (on demand, not part of test-e2e) in the CNI=kindnet|cilium cluster.
+	$(call e2e-go-test,$(E2E_MEMORY_TESTS),30m)
+
+# The measurements' experiments are set by variables of their own, on the make command line or in the
+# environment: E2E_MEASURE_MIN_READY=<seconds> gives the DaemonSet a spec.minReadySeconds for the rollouts,
+# E2E_MEASURE_HANDOVER_WAIT=pod-ready|slice-ready and E2E_MEASURE_HANDOVER_DELAY_MS=<n> say when a forced
+# hand-over takes the second server, and E2E_MEASURE_LAG_PRECEDE_MS=<n> puts another change that long before
+# each change whose lag is measured.
+.PHONY: test-measure
+test-measure: kind lint-e2e docker-build docker-build-gateway e2e-remote-image ## Measure a rollout's hand-overs, the data plane's lag and a returning node (on demand, not part of test-e2e) in the CNI=kindnet|cilium cluster; E2E_MEASURE_TESTS=<pattern> selects, E2E_MEASURE_ROUNDS=<n> sets the rounds, E2E_MEASURE_DIR=<absolute directory> keeps the raw events.
+	$(call e2e-go-test,$(E2E_MEASURE_TESTS),90m)
+
 .PHONY: test-e2e
-test-e2e: kind lint-e2e docker-build docker-build-gateway e2e-remote-image ## Run the restart-recovery, the data-plane, the controller and the slice tests in the CNI=kindnet|cilium cluster.
-	$(call e2e-go-test,$(E2E_RESTART_TESTS)|$(E2E_DATAPLANE_TESTS)|$(E2E_CONTROLLER_TESTS)|$(E2E_SLICE_TESTS),80m)
+test-e2e: kind lint-e2e docker-build docker-build-gateway e2e-remote-image ## Run the restart-recovery, the data-plane, the controller, the slice and the zone tests in the CNI=kindnet|cilium cluster.
+	$(call e2e-go-test,$(E2E_RESTART_TESTS)|$(E2E_DATAPLANE_TESTS)|$(E2E_CONTROLLER_TESTS)|$(E2E_SLICE_TESTS)|$(E2E_ZONE_TESTS),80m)
 
 .PHONY: e2e-cluster-delete
 e2e-cluster-delete: kind ## Delete the kind cluster for CNI=kindnet|cilium.

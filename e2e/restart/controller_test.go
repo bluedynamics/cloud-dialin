@@ -135,7 +135,7 @@ func TestChangingOneSiteKeepsAnother(t *testing.T) {
 
 	t.Logf("change: create %s again", otherSiteName)
 	createdAt := time.Now()
-	h.create(t, newSite(otherSiteName, []*remote{h.remoteC}, otherSitePorts))
+	h.create(t, newSite(otherSiteName, remotePeers(h.remoteC), otherSitePorts))
 	// Deleting other removed remote C's peer from the device; creating it
 	// again added the peer without a session. Remote C starts a handshake
 	// only at its rekey, about 120 to 135 s after its last one, because its
@@ -490,8 +490,7 @@ func (h *harness) serveEcho(t *testing.T, r *remote, port int32) {
 		"nc", "-lk", "-s", r.address, "-p", strconv.Itoa(int(port)), "-e", "sh", "-c", "echo "+r.body+"; exec cat")
 	require.NoError(t, err, "start the echo server of remote %s on %s: %s", r.name, listen, out)
 	require.Eventually(t, func() bool {
-		_, err := docker(ctx, "exec", r.name, "ip", "netns", "exec", "site",
-			"nc", "-z", "-w", "1", r.address, strconv.Itoa(int(port)))
+		_, err := siteExec(ctx, r.name, "nc", "-z", "-w", "1", r.address, strconv.Itoa(int(port)))
 		return err == nil
 	}, 5*time.Second, 100*time.Millisecond, "the echo server of remote %s does not listen on %s", r.name, listen)
 }

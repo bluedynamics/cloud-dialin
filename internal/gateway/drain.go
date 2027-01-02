@@ -27,11 +27,13 @@ import (
 )
 
 const (
-	// deleteSlicesTimeout bounds the deletion of the pod's slices when the
-	// drain starts.
+	// deleteSlicesTimeout bounds the deletion of the slices of the pod's sites
+	// when the drain starts.
 	deleteSlicesTimeout = 3 * time.Second
-	// lastSaveTimeout bounds the drain's last address-state save.
-	lastSaveTimeout = 3 * time.Second
+	// lastStepTimeout bounds the drain's last address-state save and the
+	// deletion of the pod's slice of the WireGuard Service after it, both
+	// together.
+	lastStepTimeout = 3 * time.Second
 )
 
 // drainParts are what the drain takes out of service, in its order.
@@ -54,20 +56,24 @@ type drainParts struct {
 // of the shutdown (C15):
 //
 //  1. /readyz answers 503, Apply returns ErrStopped from now on, the slice
-//     loop stops and the pod's slices are deleted with one call, within
-//     deleteSlicesTimeout;
+//     loop stops and the slices of the pod's sites are deleted with one call,
+//     within deleteSlicesTimeout;
 //  2. it waits until DrainDelay after the drain's start while the cluster's
 //     data plane drops the pod; the site ports, the proxy, the probes and
 //     the tunnels keep working. Step 1 runs inside the delay: while it fits
 //     into DrainDelay, the drain takes at most DrainDelay plus DrainTimeout
-//     plus lastSaveTimeout, with the defaults 28 s of the pod's grace period
+//     plus lastStepTimeout, with the defaults 28 s of the pod's grace period
 //     of 30 s. Step 1 waits for a sync of the slice loop to end and then up
 //     to deleteSlicesTimeout; when it outlasts the delay, the drain is
 //     longer by the difference;
 //  3. the proxy refuses new connections and waits up to DrainTimeout for the
 //     running ones, then closes the rest;
-//  4. the held peers are counted as released for the shutdown, and the
-//     address state is saved one last time.
+//  4. the held peers are counted as released for the shutdown, the address
+//     state is saved one last time, and the node's slice of the WireGuard
+//     Service is deleted while it names this pod, both within
+//     lastStepTimeout. Until here that slice stays as it is: the tunnels carry
+//     the running connections, and a data plane may delete the UDP flows of an
+//     endpoint that leaves.
 //
 // The fifth step, stopping the loops and closing the device, is Run's: the
 // loops that work through the drain run on a context that Run's context does
@@ -89,14 +95,19 @@ func (g *Gateway) drain(d drainParts) {
 	g.shutdownProxy(d.px)
 
 	d.tracker.ReleaseAll(hold.ReasonShutdown)
+	ctx, cancel := context.WithTimeout(context.Background(), lastStepTimeout)
+	defer cancel()
 	if d.state == nil {
 		// The state loop never ran, so the stored state stays as loaded.
 		g.log.Info("no address-state save at shutdown", "reason", "takeover not ended")
-		return
+	} else {
+		// No periodic save may land after the last one.
+		d.state.stop()
+		g.lastSave(ctx, d.tracker, d.prober, d.listed, d.saveFrom)
 	}
-	// No periodic save may land after the last one.
-	d.state.stop()
-	g.lastSave(d.tracker, d.prober, d.listed, d.saveFrom)
+	// The writer logs a failure. A slice left behind names an address on this
+	// node only, and the next start on the node takes it over.
+	_ = d.writer.DeleteGateway(ctx)
 }
 
 // setDraining makes /readyz answer 503 for the rest of the gateway's life.
@@ -106,18 +117,18 @@ func (g *Gateway) setDraining() {
 	g.draining = true
 }
 
-// deleteSlices deletes the pod's slices, so that no new caller is sent to
-// the pod.
+// deleteSlices deletes the slices of the pod's sites, so that no new caller is
+// sent to the pod.
 func (g *Gateway) deleteSlices(w *epslices.Writer) {
 	ctx, cancel := context.WithTimeout(context.Background(), deleteSlicesTimeout)
 	defer cancel()
 	// Slices left behind are deleted by the other pods once the pod's member
 	// Lease has expired.
 	if err := w.DeleteAll(ctx); err != nil {
-		g.log.Warn("delete the pod's endpoint slices at shutdown failed", "node", g.opts.Node, "error", err)
+		g.log.Warn("delete the slices of the pod's sites at shutdown failed", "node", g.opts.Node, "error", err)
 		return
 	}
-	g.log.Info("deleted the pod's endpoint slices at shutdown", "node", g.opts.Node)
+	g.log.Info("deleted the slices of the pod's sites at shutdown", "node", g.opts.Node)
 }
 
 // shutdownProxy closes the site ports and waits up to DrainTimeout for the
@@ -133,15 +144,13 @@ func (g *Gateway) shutdownProxy(px *proxy.Proxy) {
 // lastSave saves the address state as it is now, whatever saveDue would
 // say, so that the next pod on this address finds the newest endpoints.
 // Before saveFrom, after a failed load, it saves nothing; see loadState.
-func (g *Gateway) lastSave(tracker *hold.Tracker, prober *probe.Prober, listed []listedPeer,
-	saveFrom time.Time) {
+func (g *Gateway) lastSave(ctx context.Context, tracker *hold.Tracker, prober *probe.Prober,
+	listed []listedPeer, saveFrom time.Time) {
 	now := time.Now()
 	if now.Before(saveFrom) {
 		g.log.Info("no address-state save at shutdown", "reason", "failed load", "keepUntil", saveFrom)
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), lastSaveTimeout)
-	defer cancel()
 	st := g.currentState(tracker, prober, listed, now)
 	if err := g.opts.Store.Save(ctx, st); err != nil {
 		g.log.Error("save address state at shutdown failed", "error", err)

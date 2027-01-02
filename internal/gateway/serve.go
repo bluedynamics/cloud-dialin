@@ -41,10 +41,14 @@ const (
 	deadQueueSize = 64
 )
 
-// sliceGate holds the pod's readiness back until its slices are written
-// (C21): Run closes takeoverDone once the takeover allows readiness, and the
-// slice loop closes synced after the first Sync that started after that and
-// returned without error.
+// sliceGate holds the pod's readiness back until its slices are written with
+// the first probe results of its sites (C21): Run closes takeoverDone once the
+// takeover allows readiness, and the slice loop closes synced after the first
+// Sync without error that started after that and with those results. A pod
+// that was ready before its sites' endpoints would let a rollout delete the
+// pod on a site's other server, and with it the site's last ready endpoint.
+// The wait for the results is bounded, so a peer that never gets a session
+// does not keep the pod from turning ready.
 type sliceGate struct {
 	takeoverDone chan struct{}
 	synced       chan struct{}
@@ -67,7 +71,10 @@ func newDeadQueue() deadQueue {
 }
 
 // startServing starts the member loop, the cleanup goroutine and the slice
-// loop; all join wg and end with ctx, the slice loop also when stopped. It
+// loop; all join wg and end with ctx, the slice loop also when stopped. The
+// slice loop's first sync writes the pod's slice of the WireGuard Service,
+// which waits for neither the takeover nor the sites' probes: the tunnels that
+// come back need the pod's endpoint while the pod is not ready yet. It
 // returns the slice loop's writer, which the drain uses once the loop has
 // stopped, and the slice loop.
 func (g *Gateway) startServing(ctx context.Context, wg *sync.WaitGroup, tracker *hold.Tracker,
@@ -78,7 +85,8 @@ func (g *Gateway) startServing(ctx context.Context, wg *sync.WaitGroup, tracker 
 	})
 	slicesOpts := epslices.Options{
 		Client: g.opts.Client, Namespace: g.opts.Namespace, Gateway: g.opts.Gateway, Node: g.opts.Node,
-		Identity: g.opts.Identity, Zone: g.opts.Zone, PodIP: g.opts.PodIP, Logger: g.log,
+		Identity: g.opts.Identity, Zone: g.opts.Zone, PodIP: g.opts.PodIP,
+		GatewayPort: int32(g.opts.Device.ListenPort), Owner: g.opts.Owner, Logger: g.log,
 	}
 	writer := epslices.NewWriter(slicesOpts)
 	dead := newDeadQueue()
@@ -173,31 +181,38 @@ func (g *Gateway) cleanupLoop(ctx context.Context, o epslices.Options, q deadQue
 
 // sliceLoop syncs the pod's slices every sliceInterval until ctx ends, and
 // makes the writer read them from the API first every sliceResyncInterval.
-// When the takeover ends it syncs at once instead of at the next tick, and
-// after the first sync since then that returned without error it closes
-// gate.synced.
+// When the takeover ends it syncs at once instead of at the next tick. From
+// then on it waits up to Prober.FirstResultWait for the first probe results of
+// every site the pod holds a peer of, and syncs at once when that time is
+// over. After the first sync without error that started with the results, or
+// after the wait, it closes gate.synced.
 func (g *Gateway) sliceLoop(ctx context.Context, w *epslices.Writer, tracker *hold.Tracker,
 	prober *probe.Prober, gate sliceGate) {
 	tick := time.NewTicker(sliceInterval)
 	defer tick.Stop()
 	lastResync := time.Now()
-	wake := gate.takeoverDone // nil once a sync after the takeover has started
+	wake := gate.takeoverDone     // nil once a sync after the takeover has started
+	var waitEnds time.Time        // when the wait for the first probe results ends; set once wake is nil
+	var waitOver <-chan time.Time // fires at waitEnds
 	synced := false
 	for {
 		if time.Since(lastResync) >= sliceResyncInterval {
 			w.Resync()
 			lastResync = time.Now()
 		}
-		afterTakeover := isClosed(gate.takeoverDone)
-		if afterTakeover {
+		if wake != nil && isClosed(gate.takeoverDone) {
 			wake = nil
+			wait := prober.FirstResultWait()
+			waitEnds, waitOver = time.Now().Add(wait), time.After(wait)
 		}
+		desired, decided := g.desiredSlices(tracker, prober)
+		mayOpen := wake == nil && (decided || !time.Now().Before(waitEnds))
 		// The writer logs every failed write; the next round retries.
-		err := w.Sync(ctx, g.desiredSlices(tracker, prober))
+		err := w.Sync(ctx, desired)
 		if err != nil && ctx.Err() == nil {
 			g.log.Debug("sync endpoint slices failed", "error", err)
 		}
-		if err == nil && afterTakeover && !synced {
+		if err == nil && mayOpen && !synced {
 			close(gate.synced)
 			synced = true
 		}
@@ -206,6 +221,7 @@ func (g *Gateway) sliceLoop(ctx context.Context, w *epslices.Writer, tracker *ho
 			return
 		case <-tick.C:
 		case <-wake:
+		case <-waitOver:
 		}
 	}
 }
@@ -222,12 +238,18 @@ func isClosed(ch <-chan struct{}) bool {
 
 // desiredSlices returns one slice per site of the configuration of which the
 // pod holds a peer, ready while every port of the site in the configuration
-// passes its probes, in the order of the sites.
-func (g *Gateway) desiredSlices(tracker *hold.Tracker, prober *probe.Prober) []epslices.Desired {
-	var out []epslices.Desired
+// passes its probes, in the order of the sites, and whether all these sites
+// have their first probe results, which the slices then carry.
+func (g *Gateway) desiredSlices(tracker *hold.Tracker, prober *probe.Prober) (out []epslices.Desired, decided bool) {
+	decided = true
 	for _, s := range g.config().Sites {
 		for _, p := range s.Peers {
 			if tracker.Held(p.PublicKey) {
+				// Before SiteReady: a result that arrives between the two is
+				// then in the slice, though the site counts as undecided. The
+				// other way round the gate would open with a slice written
+				// without the result it waited for.
+				decided = decided && prober.SiteDecided(s)
 				out = append(out, epslices.Desired{
 					Site: s.Name, ServiceName: s.ServiceName, Ports: s.Ports, Ready: prober.SiteReady(s),
 					SiteUID: s.UID,
@@ -236,5 +258,5 @@ func (g *Gateway) desiredSlices(tracker *hold.Tracker, prober *probe.Prober) []e
 			}
 		}
 	}
-	return out
+	return out, decided
 }

@@ -83,22 +83,22 @@ func (h *harness) followLogs(t *testing.T, pod *corev1.Pod) {
 // dumpDiagnostics logs what tells a missing datagram (risk 1) from a missing
 // tunnel (risk 2), and where callers are sent: the remotes' view of their
 // tunnels, the old and the new gateway pod's logs and status on worker-1, the
-// address state, the site's EndpointSlices, the controller's view, and the
-// connection tracking of remote A's flow on worker-1. Every part is best
-// effort.
+// address state, the EndpointSlices of the gateway's sites, the controller's
+// view, and the connection tracking of remote A's flow on worker-1. Every part
+// is best effort.
 func (h *harness) dumpDiagnostics(t *testing.T) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
 
 	for _, r := range h.remotes() {
-		out, err := docker(ctx, "exec", r.name, "ip", "netns", "exec", "site", "wg", "show", "wg0")
+		out, err := siteExec(ctx, r.name, "wg", "show", "wg0")
 		logSection(t, fmt.Sprintf("remote %s (%s): wg show wg0 (netns site)", r.name, r.address), string(out), err)
 	}
 	h.logOldPod(t)
 	h.logWorker1Pods(ctx, t)
 	h.logAddressState(ctx, t)
-	h.logSiteSlices(ctx, t)
+	h.logGatewaySlices(ctx, t)
 	h.logController(ctx, t)
 	if h.cilium {
 		h.logCiliumConntrack(ctx, t)
@@ -173,7 +173,7 @@ func (h *harness) logWorker1Pods(ctx context.Context, t *testing.T) {
 
 func (h *harness) logAddressState(ctx context.Context, t *testing.T) {
 	t.Helper()
-	name := addrstate.ConfigMapName(gatewayName, h.worker1IP)
+	name := addrstate.ConfigMapName(h.gateway, h.worker1IP)
 	cm, err := h.cs.CoreV1().ConfigMaps(namespace).Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		logSection(t, "address state "+name, "", err)
@@ -182,13 +182,38 @@ func (h *harness) logAddressState(ctx context.Context, t *testing.T) {
 	logSection(t, "address state "+name, cm.Data["state.json"], nil)
 }
 
-// logSiteSlices logs the site's EndpointSlices: per slice its node, its
-// endpoint's address and conditions, its zone and its ports.
-func (h *harness) logSiteSlices(ctx context.Context, t *testing.T) {
+// logSite logs where site's calls go and why: its EndpointSlices, its status,
+// and the caller's backends of its Service.
+func (h *harness) logSite(ctx context.Context, t *testing.T, site string) {
 	t.Helper()
-	title := "EndpointSlices of Service " + siteName
+	h.logSiteSlices(ctx, t, site)
+	h.logSiteStatus(ctx, t, site)
+	h.logSiteBackends(ctx, t, site)
+}
+
+// logGatewaySlices logs the EndpointSlices of every site of the gateway under
+// test, which is not always that of siteName (soloGateway).
+func (h *harness) logGatewaySlices(ctx context.Context, t *testing.T) {
+	t.Helper()
+	var sites v1alpha1.DialinSiteList
+	if err := h.api.List(ctx, &sites, client.InNamespace(namespace)); err != nil {
+		logSection(t, "the sites of DialinGateway "+h.gateway, "", err)
+		return
+	}
+	for i := range sites.Items {
+		if site := &sites.Items[i]; site.Spec.GatewayRef.Name == h.gateway {
+			h.logSiteSlices(ctx, t, site.Name)
+		}
+	}
+}
+
+// logSiteSlices logs site's EndpointSlices: per slice its node, its
+// endpoint's address and conditions, its zone and its ports.
+func (h *harness) logSiteSlices(ctx context.Context, t *testing.T, site string) {
+	t.Helper()
+	title := "EndpointSlices of Service " + site
 	list, err := h.cs.DiscoveryV1().EndpointSlices(namespace).List(ctx, metav1.ListOptions{
-		LabelSelector: discoveryv1.LabelServiceName + "=" + siteName,
+		LabelSelector: discoveryv1.LabelServiceName + "=" + site,
 	})
 	if err != nil {
 		logSection(t, title, "", err)
@@ -208,17 +233,24 @@ func (h *harness) logSiteSlices(ctx context.Context, t *testing.T) {
 	logSection(t, title, b.String(), nil)
 }
 
+// logSiteStatus logs the status of the DialinSite site: its peers with their
+// state and server, its ports and its conditions.
+func (h *harness) logSiteStatus(ctx context.Context, t *testing.T, site string) {
+	t.Helper()
+	s := &v1alpha1.DialinSite{}
+	err := h.api.Get(ctx, client.ObjectKey{Namespace: namespace, Name: site}, s)
+	logSection(t, "DialinSite "+site+": status", asJSON(s.Status), err)
+}
+
 // logController logs the status of the DialinGateway and of the DialinSite,
 // and per controller pod its restarts, its last termination and the end of
 // its log, also of its previous container when it restarted.
 func (h *harness) logController(ctx context.Context, t *testing.T) {
 	t.Helper()
 	gw := &v1alpha1.DialinGateway{}
-	err := h.api.Get(ctx, client.ObjectKey{Namespace: namespace, Name: gatewayName}, gw)
-	logSection(t, "DialinGateway "+gatewayName+": status", asJSON(gw.Status), err)
-	site := &v1alpha1.DialinSite{}
-	err = h.api.Get(ctx, client.ObjectKey{Namespace: namespace, Name: siteName}, site)
-	logSection(t, "DialinSite "+siteName+": status", asJSON(site.Status), err)
+	err := h.api.Get(ctx, client.ObjectKey{Namespace: namespace, Name: h.gateway}, gw)
+	logSection(t, "DialinGateway "+h.gateway+": status", asJSON(gw.Status), err)
+	h.logSiteStatus(ctx, t, siteName)
 
 	pods := h.cs.CoreV1().Pods(controllerNamespace)
 	list, err := pods.List(ctx, metav1.ListOptions{LabelSelector: controllerSelector})
@@ -269,49 +301,64 @@ func orUnset[T any](p *T) string {
 func (h *harness) logCiliumConntrack(ctx context.Context, t *testing.T) {
 	t.Helper()
 	title := "cilium-dbg bpf ct list global on " + h.worker1 + ", remote A " + h.remoteA.ip
-	agents, err := h.cs.CoreV1().Pods("kube-system").List(ctx, metav1.ListOptions{
-		LabelSelector: "k8s-app=cilium",
-		FieldSelector: "spec.nodeName=" + h.worker1,
-	})
-	if err != nil || len(agents.Items) == 0 {
+	agent, err := h.ciliumAgent(ctx, h.worker1)
+	if err != nil {
 		logSection(t, title, "no Cilium agent found", err)
 		return
 	}
-	out, err := exec.CommandContext(ctx, "kubectl", "--context", "kind-"+h.cluster, "-n", "kube-system",
-		"exec", agents.Items[0].Name, "-c", "cilium-agent", "--",
-		"cilium-dbg", "bpf", "ct", "list", "global").CombinedOutput()
+	out, err := exec.CommandContext(ctx, agent[0],
+		append(agent[1:], "cilium-dbg", "bpf", "ct", "list", "global")...).CombinedOutput()
 	logSection(t, title, filterLines(out, h.remoteA.ip), err)
 }
 
-// logCallerBackends logs where the caller pod's node sends calls to the
-// site's Service: the Cilium agent's entries of the Service's ClusterIP, or
-// kube-proxy's iptables rules of the Service.
+// ciliumAgent returns the kubectl exec prefix into the container cilium-agent
+// of the Cilium agent's pod on node: a command that follows it runs there.
+func (h *harness) ciliumAgent(ctx context.Context, node string) ([]string, error) {
+	agents, err := h.cs.CoreV1().Pods("kube-system").List(ctx, metav1.ListOptions{
+		LabelSelector: "k8s-app=cilium",
+		FieldSelector: "spec.nodeName=" + node,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list the Cilium agent's pods on %s: %w", node, err)
+	}
+	if len(agents.Items) == 0 {
+		return nil, fmt.Errorf("no pod of the Cilium agent on %s", node)
+	}
+	// The prefix as one types it: none of its parts holds a blank.
+	return strings.Fields(fmt.Sprintf("kubectl --context kind-%s -n kube-system exec %s -c cilium-agent --",
+		h.cluster, agents.Items[0].Name)), nil
+}
+
+// logCallerBackends is logSiteBackends for the site.
 func (h *harness) logCallerBackends(ctx context.Context, t *testing.T) {
 	t.Helper()
-	svc, err := h.cs.CoreV1().Services(namespace).Get(ctx, siteName, metav1.GetOptions{})
+	h.logSiteBackends(ctx, t, siteName)
+}
+
+// logSiteBackends logs where the caller pod's node sends calls to site's
+// Service: the Cilium agent's entries of the Service's ClusterIP, or
+// kube-proxy's iptables rules of the Service.
+func (h *harness) logSiteBackends(ctx context.Context, t *testing.T, site string) {
+	t.Helper()
+	svc, err := h.cs.CoreV1().Services(namespace).Get(ctx, site, metav1.GetOptions{})
 	if err != nil {
-		logSection(t, "the backends of Service "+siteName+" on "+h.worker2, "", err)
+		logSection(t, "the backends of Service "+site+" on "+h.worker2, "", err)
 		return
 	}
 	clusterIP := svc.Spec.ClusterIP
 	if !h.cilium {
 		out, err := docker(ctx, "exec", h.worker2, "iptables-save", "-t", "nat")
-		logSection(t, h.worker2+": iptables-save -t nat, Service "+namespace+"/"+siteName,
-			filterLines(out, namespace+"/"+siteName+":"), err)
+		logSection(t, h.worker2+": iptables-save -t nat, Service "+namespace+"/"+site,
+			filterLines(out, namespace+"/"+site+":"), err)
 		return
 	}
-	title := "cilium-dbg service list on " + h.worker2 + ", Service " + siteName + " " + clusterIP
-	agents, err := h.cs.CoreV1().Pods("kube-system").List(ctx, metav1.ListOptions{
-		LabelSelector: "k8s-app=cilium",
-		FieldSelector: "spec.nodeName=" + h.worker2,
-	})
-	if err != nil || len(agents.Items) == 0 {
+	title := "cilium-dbg service list on " + h.worker2 + ", Service " + site + " " + clusterIP
+	agent, err := h.ciliumAgent(ctx, h.worker2)
+	if err != nil {
 		logSection(t, title, "no Cilium agent found", err)
 		return
 	}
-	out, err := exec.CommandContext(ctx, "kubectl", "--context", "kind-"+h.cluster, "-n", "kube-system",
-		"exec", agents.Items[0].Name, "-c", "cilium-agent", "--",
-		"cilium-dbg", "service", "list").CombinedOutput()
+	out, err := exec.CommandContext(ctx, agent[0], append(agent[1:], "cilium-dbg", "service", "list")...).CombinedOutput()
 	logSection(t, title, serviceEntries(out, clusterIP), err)
 }
 

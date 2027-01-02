@@ -70,6 +70,13 @@ func TestMain(m *testing.M) {
 func setup(t *testing.T) string {
 	t.Helper()
 	ns := newNamespace(t)
+	startGateways(t, ns)
+	return ns
+}
+
+// startGateways runs a GatewayReconciler for ns; see startManager.
+func startGateways(t *testing.T, ns string) {
+	t.Helper()
 	startManager(t, ns, func(mgr ctrl.Manager) error {
 		return (&controller.GatewayReconciler{
 			Client: mgr.GetClient(),
@@ -78,7 +85,6 @@ func setup(t *testing.T) string {
 			Image:  testImage,
 		}).SetupWithManager(mgr)
 	})
-	return ns
 }
 
 // newNamespace creates a namespace for one test. When the test ends, every

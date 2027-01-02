@@ -29,6 +29,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -101,7 +102,7 @@ func memberAlive(view MemberView, gw *v1alpha1.DialinGateway) func(node string) 
 // Service and DaemonSet, and writes its status.
 type GatewayReconciler struct {
 	Client   client.Client
-	Reader   client.Reader // uncached, for referenced key Secrets
+	Reader   client.Reader // uncached, for key Secrets and the WireGuard Services' Endpoints objects
 	Scheme   *runtime.Scheme
 	Image    string
 	Members  MemberView           // nil: no member counts as alive; see memberAlive
@@ -116,6 +117,7 @@ type GatewayReconciler struct {
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;create;update
 // +kubebuilder:rbac:groups="",resources=serviceaccounts;services,verbs=get;list;watch;create;update
+// +kubebuilder:rbac:groups="",resources=endpoints,verbs=get
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;create;update
 // +kubebuilder:rbac:groups=apps,resources=daemonsets,verbs=get;list;watch;create;update
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings,verbs=get;list;watch;create;update
@@ -183,7 +185,9 @@ func (r *GatewayReconciler) gatewaysOfNode(ctx context.Context, node client.Obje
 //     that does not exist. Without a valid key it sets KeyReady=False and
 //     Ready=False (KeyNotReady), creates no DaemonSet and retries.
 //  3. It creates or updates the UDP Service, ServiceAccount, Role,
-//     RoleBinding and DaemonSet, all controlled by the gateway.
+//     RoleBinding and DaemonSet, all controlled by the gateway. While the
+//     Service of an earlier version has to keep its selector, it updates
+//     only the Service and comes back, see applyWireGuardService.
 //  4. It writes the public key, the endpoints, KeyReady, Ready and
 //     Degraded.
 //
@@ -285,15 +289,12 @@ func (r *GatewayReconciler) reconcile(ctx context.Context, gw *v1alpha1.DialinGa
 		return ctrl.Result{RequeueAfter: keyRetryInterval}, nil
 	}
 
-	want, svc := render.WireGuardService(gw), &corev1.Service{}
-	if err := r.apply(ctx, gw, want, svc, func() {
-		svc.Spec.Type = want.Spec.Type
-		svc.Spec.ExternalTrafficPolicy = want.Spec.ExternalTrafficPolicy
-		svc.Spec.PublishNotReadyAddresses = want.Spec.PublishNotReadyAddresses
-		svc.Spec.Selector = want.Spec.Selector
-		svc.Spec.Ports = want.Spec.Ports
-	}); err != nil {
+	svc, wait, err := r.applyWireGuardService(ctx, gw)
+	if err != nil {
 		return ctrl.Result{}, err
+	}
+	if wait {
+		return ctrl.Result{RequeueAfter: skipMirrorRetry}, nil
 	}
 	var nodes corev1.NodeList
 	if err := r.Client.List(ctx, &nodes, client.MatchingLabels(gw.Spec.NodeSelector)); err != nil {
@@ -328,6 +329,80 @@ func (r *GatewayReconciler) reconcile(ctx context.Context, gw *v1alpha1.DialinGa
 			"no member of the gateway is alive")
 	}
 	return ctrl.Result{}, nil
+}
+
+// skipMirrorRetry is how long a reconcile waits before it looks again whether
+// the control plane has labelled the Endpoints object of a WireGuard Service,
+// see applyWireGuardService. Endpoints are not watched: that would cache those
+// of every Service of the cluster.
+const skipMirrorRetry = time.Second
+
+// applyWireGuardService creates or updates the gateway's WireGuard Service and
+// returns it. The Service has no selector. One of an earlier version has, and
+// loses it in two steps, because the control plane keeps an Endpoints object
+// for a Service with a selector, leaves it when the selector goes, and then
+// mirrors it into an EndpointSlice: that slice would name the pods a second
+// time and keep their addresses when they are gone. It mirrors no object that
+// has the label which the rendered Service has, and copies the Service's labels
+// to the object while the selector is there. So the first step writes the
+// label, and the Service keeps its selector until it has the label and no
+// object lacks it, see mayBeMirrored. Until then wait is true: the DaemonSet
+// must wait as well, as the pods of this version write slices of their own next
+// to those that the control plane writes for a selector.
+func (r *GatewayReconciler) applyWireGuardService(ctx context.Context,
+	gw *v1alpha1.DialinGateway) (svc *corev1.Service, wait bool, err error) {
+	want, svc := render.WireGuardService(gw), &corev1.Service{}
+	if wait, err = r.mayBeMirrored(ctx, client.ObjectKeyFromObject(want)); err != nil {
+		return nil, false, err
+	}
+	if err := r.apply(ctx, gw, want, svc, func() {
+		svc.Spec.Type = want.Spec.Type
+		svc.Spec.ExternalTrafficPolicy = want.Spec.ExternalTrafficPolicy
+		svc.Spec.Ports = want.Spec.Ports
+		if !wait {
+			svc.Spec.Selector = want.Spec.Selector
+			svc.Spec.PublishNotReadyAddresses = want.Spec.PublishNotReadyAddresses
+		}
+	}); err != nil {
+		return nil, false, err
+	}
+	if wait {
+		logf.FromContext(ctx).Info("the WireGuard Service keeps its selector, and the gateway pods their version, "+
+			"until the control plane has copied the Service's label to its Endpoints object",
+			"service", want.Name, "label", discoveryv1.LabelSkipMirror)
+	}
+	return svc, wait, nil
+}
+
+// mayBeMirrored reports whether the control plane may mirror the Endpoints
+// object of a Service with a selector once the selector goes: when the object
+// lacks the label, and when the Service itself lacks it, whether there is an
+// object or not. The control plane may then be writing one, for a young Service
+// or after somebody deleted it, and it copies no label to the object of a
+// Service without a selector.
+func (r *GatewayReconciler) mayBeMirrored(ctx context.Context, service client.ObjectKey) (bool, error) {
+	var svc corev1.Service
+	if err := r.Client.Get(ctx, service, &svc); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	if len(svc.Spec.Selector) == 0 {
+		return false, nil
+	}
+	if svc.Labels[discoveryv1.LabelSkipMirror] != "true" {
+		return true, nil
+	}
+	// The labels are all that counts, and the type corev1.Endpoints is
+	// deprecated.
+	var endpoints metav1.PartialObjectMetadata
+	endpoints.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Endpoints"))
+	err := r.Reader.Get(ctx, service, &endpoints)
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read Endpoints %s: %w", service.Name, err)
+	}
+	return endpoints.Labels[discoveryv1.LabelSkipMirror] != "true", nil
 }
 
 // nodesWithReady returns the nodes of the endpoints whose ready flag, which

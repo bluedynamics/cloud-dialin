@@ -178,6 +178,10 @@ func (h *harness) waitProbeOK(t *testing.T, timeout time.Duration) gateway.PeerS
 	return h.waitPeer(t, timeout, "probeOK", func(p gateway.PeerStatus) bool { return p.ProbeOK })
 }
 
+// waitHandshakeYoungerThan waits until worker-1's gateway reports a handshake
+// with remote A younger than age.
+//
+//nolint:unparam // the age is the caller's condition; the tests so far all need 10 s
 func (h *harness) waitHandshakeYoungerThan(t *testing.T, age, timeout time.Duration) gateway.PeerStatus {
 	t.Helper()
 	return h.waitPeer(t, timeout, "a handshake younger than "+age.String(), func(p gateway.PeerStatus) bool {
@@ -190,7 +194,7 @@ func (h *harness) waitHandshakeYoungerThan(t *testing.T, age, timeout time.Durat
 // lists remote A for its takeover.
 func (h *harness) waitAddressStateListsPeer(t *testing.T, p gateway.PeerStatus) {
 	t.Helper()
-	name := addrstate.ConfigMapName(gatewayName, h.worker1IP)
+	name := addrstate.ConfigMapName(h.gateway, h.worker1IP)
 	var (
 		last    addrstate.PeerState
 		lastErr error

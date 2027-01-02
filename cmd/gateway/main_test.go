@@ -45,6 +45,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -58,6 +59,7 @@ import (
 	"github.com/bluedynamics/cloud-dialin/api/v1alpha1"
 	"github.com/bluedynamics/cloud-dialin/internal/addrstate"
 	"github.com/bluedynamics/cloud-dialin/internal/envtestutil"
+	"github.com/bluedynamics/cloud-dialin/internal/epslices"
 	"github.com/bluedynamics/cloud-dialin/internal/gateway"
 	"github.com/bluedynamics/cloud-dialin/internal/render"
 	"github.com/bluedynamics/cloud-dialin/internal/sites"
@@ -74,6 +76,9 @@ const (
 	testNode    = "worker-1"
 	testZone    = "zone-a"
 	testPod     = "main-gateway-x7k2p"
+	// testPodIP is for a pod that writes its slices. Nothing listens there, so
+	// its gateway has no sites.
+	testPodIP = "10.42.0.7"
 )
 
 // testAddress is this node's public address in the gateway's status.
@@ -886,6 +891,80 @@ func TestStatusWhileStarting(t *testing.T) {
 	assert.Equal(t, http.StatusNoContent, get("/readyz"), "the gateway's handler takes over")
 }
 
+// The pod keeps the node's slice of the WireGuard Service while it runs, with
+// the device's port and the gateway as the owner. It writes its address into
+// the slice that a crashed pod left, and takes its endpoint over from the
+// control plane's slice. The API server checks the slice and the pod's Role.
+func TestRunKeepsTheGatewaySlice(t *testing.T) {
+	f := newFixture(t, false, addrstate.ConfigMapName(testGateway, testAddress))
+	f.setEndpoints(t, v1alpha1.GatewayEndpoint{Node: testNode, Address: "203.0.113.11:31820", Zone: testZone})
+	port := freeUDPPort(t)
+	endpoint := func(node, ip string) discoveryv1.Endpoint {
+		return discoveryv1.Endpoint{
+			Addresses: []string{ip}, NodeName: &node,
+			Conditions: discoveryv1.EndpointConditions{Ready: new(true), Serving: new(false), Terminating: new(false)},
+		}
+	}
+	controlPlanes := &discoveryv1.EndpointSlice{
+		Namespace: f.gw.Namespace, Name: "main-wireguard-abcde",
+		Labels: map[string]string{
+			discoveryv1.LabelServiceName: "main-wireguard", discoveryv1.LabelManagedBy: "endpointslice-controller.k8s.io",
+		},
+		AddressType: discoveryv1.AddressTypeIPv4,
+		Endpoints:   []discoveryv1.Endpoint{endpoint(testNode, testPodIP), endpoint("worker-2", "10.42.1.7")},
+		Ports: []discoveryv1.EndpointPort{{
+			Name: new("wireguard"), Port: new(int32(port)), Protocol: new(corev1.ProtocolUDP),
+		}},
+	}
+	require.NoError(t, env.Client.Create(t.Context(), controlPlanes))
+	crashed := epslices.BuildGateway(epslices.Options{
+		Namespace: f.gw.Namespace, Gateway: testGateway, Node: testNode, Identity: "main-gateway-crashed",
+		PodIP: netip.MustParseAddr("10.42.0.6"), GatewayPort: int32(port),
+	})
+	require.NoError(t, env.Client.Create(t.Context(), crashed))
+	// written returns the slices that the gateway's pods manage.
+	written := func() []discoveryv1.EndpointSlice {
+		var list discoveryv1.EndpointSliceList
+		assert.NoError(t, env.Client.List(t.Context(), &list, client.InNamespace(f.gw.Namespace),
+			client.MatchingLabels{discoveryv1.LabelManagedBy: epslices.ManagedBy}))
+		return list.Items
+	}
+
+	cfg := f.config(t, "--pod-ip="+testPodIP, "--listen-port="+strconv.Itoa(port), "--drain-delay=100ms",
+		"--status-address="+freeTCPAddr(t), "--metrics-address="+freeTCPAddr(t))
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	var runErr error
+	go func() {
+		defer close(done)
+		runErr = run(ctx, cfg, f.cfg, discard())
+	}()
+	stop := func() {
+		cancel()
+		<-done
+	}
+	t.Cleanup(stop)
+
+	require.Eventually(t, func() bool {
+		all := written()
+		return len(all) == 1 && len(all[0].Endpoints) == 1 && all[0].Endpoints[0].Addresses[0] == testPodIP
+	}, 15*time.Second, 50*time.Millisecond, "the node's slice of the WireGuard Service does not name the pod")
+	s := written()[0]
+	assert.Equal(t, "main-wireguard."+testNode, s.Name)
+	assert.Equal(t, crashed.UID, s.UID, "the slice was deleted and created")
+	assert.Equal(t, "main-wireguard", s.Labels[discoveryv1.LabelServiceName])
+	assert.Equal(t, []metav1.OwnerReference{*f.owner()}, s.OwnerReferences)
+	assert.Equal(t, new(testZone), s.Endpoints[0].Zone)
+	require.Len(t, s.Ports, 1)
+	assert.Equal(t, new(int32(port)), s.Ports[0].Port)
+	require.NoError(t, env.Client.Get(t.Context(), client.ObjectKeyFromObject(controlPlanes), controlPlanes))
+	assert.Equal(t, []discoveryv1.Endpoint{endpoint("worker-2", "10.42.1.7")}, controlPlanes.Endpoints)
+
+	stop()
+	require.NoError(t, runErr)
+	assert.Empty(t, written(), "the slice outlived the run")
+}
+
 // Item 7: after the first SIGTERM the gateway drains; a second one ends the
 // process at once. The test runs the gateway's main as a process of its own
 // against envtest's API server, acting as the gateway's ServiceAccount.
@@ -894,6 +973,9 @@ func TestSecondSignalEndsTheDrain(t *testing.T) {
 	f.setEndpoints(t, v1alpha1.GatewayEndpoint{Node: testNode, Address: "203.0.113.11:31820", Zone: testZone})
 	statusAddr := freeTCPAddr(t)
 	cmd := exec.Command(os.Args[0], f.args(
+		// The API server refuses a slice with a loopback address, and without
+		// its slice of the WireGuard Service the pod does not turn ready.
+		"--pod-ip="+testPodIP,
 		"--listen-port="+strconv.Itoa(freeUDPPort(t)),
 		"--status-address="+statusAddr,
 		"--metrics-address="+freeTCPAddr(t),

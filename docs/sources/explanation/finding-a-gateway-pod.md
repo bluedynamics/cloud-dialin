@@ -16,6 +16,7 @@ It covers the following topics:
 - the slice that a gateway pod writes
 - why the gateway pods write their own slices
 - how a slice comes and goes
+- the slice of the gateway's WireGuard Service
 - the cleanup after a gateway pod dies
 - why the order of the deletes matters on Cilium
 - why write access to slices is sensitive
@@ -50,6 +51,11 @@ Each site gets a Service of this kind, of type `ClusterIP`.
 The gateway pods write its slices.
 A call to the site's Service reaches a gateway pod whose slice for the site is ready.
 {ref}`gateway-data-plane-call` follows the call inside the pod.
+
+The gateway's own Service, `<gateway>-wireguard`, has no selector either.
+The remote peers reach the gateway pods through it.
+{ref}`finding-a-gateway-pod-wireguard` describes its slices.
+The sections before that one describe the slices of the sites.
 
 (finding-a-gateway-pod-slice)=
 ## The slice of a gateway pod
@@ -158,10 +164,10 @@ A container that restarts in place keeps its pod's name.
 It still gets a new identity.
 Each slice carries the identity twice: in the label `dialin.bluedynamics.eu/pod` and in its name, `<serviceName>.<identity>`.
 
-At its first sync, the pod deletes every slice of its gateway that carries its node's label.
+At its first sync, the pod deletes every site slice of its gateway that carries its node's label.
 One call deletes them all.
 Only then does the pod write its own slices.
-The delete removes the slices that a crashed predecessor on the node left behind.
+The delete removes the site slices that a crashed predecessor on the node left behind.
 The order also matters on Cilium, as {ref}`finding-a-gateway-pod-cilium` explains.
 
 **While the pod runs.**
@@ -170,12 +176,24 @@ It creates the slice of a site when it holds a first peer of the site.
 It updates the slice when the readiness or the ports change.
 It deletes the slice when it holds no peer of the site anymore.
 
-The pod reports ready once the restart takeover allows it and a later sync of its slices has succeeded.
-A rollout of the gateway's DaemonSet waits for that before it moves to the next node.
-The pod is back in its sites' Services before the next pod goes.
+The pod reports ready once the restart takeover allows it and a later sync has written its site slices with the first probe results.
+A probe has a result when the service accepts the connection, refuses it, or does not answer in time.
+A probe of a peer without a WireGuard session has none.
+The pod waits at most 4 seconds for the results with the default settings.
+A site whose service is down does not keep the pod from turning ready.
 
-Other pods and the controller delete a pod's slices when they judge the pod dead.
-A pod whose Lease renewals lapse can find its slices gone.
+A rollout of the gateway's DaemonSet waits for the pod's readiness before it moves to the next node.
+A site that passes its probes through the new pod is back in its Service before the next pod goes.
+This order protects a site with two servers.
+The rollout can replace the pods on these two servers one right after the other.
+A new pod that reported ready before its site's slice did would leave the Service without a ready endpoint for a moment.
+
+```{versionchanged} 0.1.1
+The pod waits for the first probe results before it reports ready.
+```
+
+Other pods and the controller delete a pod's site slices when they judge the pod dead.
+A pod whose Lease renewals lapse can find these slices gone.
 After a renewal that follows a gap of half the Lease's duration or more, the pod reads its slices from the API again.
 It also rereads them every 5 minutes.
 It then writes back every slice that is missing or changed.
@@ -183,13 +201,13 @@ It then writes back every slice that is missing or changed.
 **The drain.**
 On SIGTERM the pod starts its drain.
 Its `/readyz` endpoint answers 503 from then on.
-The pod deletes every slice that carries its identity, with one call.
+The pod deletes every site slice that carries its identity, with one call.
 The data plane then stops sending new calls to the pod.
 The site ports, the proxy, and the tunnels keep working until 5 seconds after the signal, the default of `--drain-delay`.
 The delay gives the data plane time to drop the pod.
 Then the pod closes its site ports and gives running calls up to 20 seconds, the default of `--drain-timeout`.
 {ref}`gateway-pod-shutdown` lists every step of the drain.
-When the delete fails, the slices stay until the pod's Lease expires.
+When the delete of the site slices fails, they stay until the pod's Lease expires.
 The other pods and the controller then delete them.
 
 The following diagram shows a start and a drain.
@@ -201,21 +219,132 @@ sequenceDiagram
   participant A as API server
   participant D as cluster data plane
   Note over P: new identity for this start
-  P->>A: delete the gateway's slices labeled with this node
-  P->>A: create one slice per site with a held peer
-  A-->>D: the pod's slices
+  P->>A: delete the site slices labeled with this node
+  P->>A: write the node's slice of the WireGuard Service
+  A-->>D: the remote peers' datagrams go to this pod
   Note over P: syncs its slices every second
-  Note over P: takeover allows readiness, then a sync succeeds
+  Note over P: the takeover brings peers back, probes run
+  P->>A: create one slice per site with a held peer
+  A-->>D: the pod's site slices
+  Note over P: the takeover allows readiness
+  Note over P: a sync with the first probe results succeeds
   K->>P: GET /readyz
   P-->>K: 200
   K->>P: SIGTERM
   Note over P: /readyz answers 503
-  P->>A: delete the gateway's slices labeled with this identity
-  A-->>D: the pod's slices are gone
+  P->>A: delete the site slices labeled with this identity
+  A-->>D: the pod's site slices are gone
   Note over D: new calls go to other pods
   Note over P: site ports keep working until 5 s after the signal
   Note over P: close site ports, running calls get up to 20 s
-  Note over P: release peers, save the address state, exit
+  Note over P: release peers, save the address state
+  P->>A: delete the node's slice of the WireGuard Service
+  Note over P: close the device, exit
+```
+
+(finding-a-gateway-pod-wireguard)=
+## The slice of the WireGuard Service
+
+Remote peers send their datagrams to the gateway's WireGuard Service, `<gateway>-wireguard`.
+The Service has `externalTrafficPolicy: Local`.
+A datagram that reaches a node goes only to the gateway pod on that node.
+Each gateway pod writes one slice of this Service.
+The following slice is an example for the gateway `main` on the node `node-a`.
+
+```yaml
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  name: main-wireguard.node-a
+  labels:
+    kubernetes.io/service-name: main-wireguard
+    endpointslice.kubernetes.io/managed-by: dialin.bluedynamics.eu
+    dialin.bluedynamics.eu/gateway: main
+    dialin.bluedynamics.eu/node: node-a
+addressType: IPv4
+endpoints:
+  - addresses:
+      - 198.51.100.17
+    nodeName: node-a
+    zone: zone-a
+    conditions:
+      ready: true
+      serving: true
+      terminating: false
+ports:
+  - name: wireguard
+    port: 51820
+    protocol: UDP
+```
+
+The name ends in the node's name.
+The slice names no site and no start of a pod.
+The gateway owns it.
+
+**The slice always serves.**
+The conditions `ready` and `serving` stay true from the first write to the delete.
+They do not follow the readiness of the pod.
+A starting pod is not ready while its {ref}`restart takeover <redundancy-model-restart-takeover>` runs.
+The takeover waits for the datagrams of the remote peers.
+These datagrams must reach a pod that is not ready.
+No other pod can take them.
+
+A selector cannot give the pod such an endpoint.
+For a Service with a selector, the control plane copies the pod's readiness into `serving`.
+The Service's field `publishNotReadyAddresses` changes `ready` only.
+kube-proxy reads `serving` too.
+The node's connection tracking holds an entry for each UDP flow.
+Since Kubernetes 1.32, kube-proxy deletes the entries of endpoints that do not serve.
+It does so each time the endpoints of any Service with a UDP port change.
+A pod that was not ready would lose the flows of the tunnels that it had already taken back.
+
+A tunnel without its flow works in one direction only.
+The node no longer connects the pod's datagrams with the NodePort.
+They leave the node from another port.
+The NAT router in front of the remote peer drops them.
+Calls through the tunnel time out.
+The tunnel works again when the remote peer sends by itself.
+That takes 10 or 15 seconds.
+
+A gateway with a single pod has the opposite problem.
+While its new pod is not ready, no endpoint of the Service serves.
+kube-proxy deletes no entry of such a Service.
+The flow of the remote peer still leads to the address of the former pod.
+The new pod hears nothing until it turns ready.
+An endpoint that serves from the start prevents both problems.
+
+**The slice comes first.**
+The pod writes the slice at its first sync.
+It waits for neither the takeover nor a probe.
+A slice of a former pod on the node can still exist.
+The pod then changes the address in place.
+A container that restarts in place finds its own address in the slice and writes nothing.
+The pod never deletes the slice to create it again.
+kube-proxy could delete the flows between the two steps.
+
+**The slice goes last.**
+The tunnels carry the running calls until the end of the drain.
+The slice stays until then.
+The pod deletes it after the last save of its address state.
+Another pod on the node can have taken the slice over by that time.
+The pod deletes the slice only when it still names the pod's own address.
+
+**The Service of an earlier version.**
+In version 0.1.0 the Service has a selector, and the control plane writes its slice.
+An upgrade puts a label on the Service and then removes the selector.
+The label comes first in every case.
+Without it, the control plane could write one more slice when the selector goes.
+The slice that the control plane wrote before stays.
+The pods of version 0.1.0 stay reachable through it.
+Each new pod removes its node's endpoint from that slice before it writes its own.
+The last new pod deletes it, unless a node left the gateway before it got a new pod.
+No address is ever in two slices of the Service.
+{ref}`finding-a-gateway-pod-cilium` explains why that matters.
+{ref}`install-upgrade-from-0-1-0` shows what to do for such an upgrade.
+
+```{versionchanged} 0.1.1
+The gateway pods write the slices of the WireGuard Service.
+Before, the Service had a selector and `publishNotReadyAddresses: true`.
 ```
 
 (finding-a-gateway-pod-dead-members)=
@@ -237,13 +366,17 @@ It never compares the timestamps in a Lease with its own clock.
 
 A reader then deletes every slice of the gateway that carries the dead holder in its pod label.
 One call deletes them all.
+These are the site slices.
+The slice of the WireGuard Service has no pod label and stays.
+A node can come back from a network failure with its pod and its tunnels.
+Without the pod's endpoint, kube-proxy could delete the flows of these tunnels.
 While the member stays dead, the reader repeats the delete every 60 seconds.
 A slice that the dead pod wrote meanwhile goes too.
 With the default settings, callers stop reaching a dead pod after about 12 seconds.
 
 The controller may run in the zone that failed.
 A standby replica must win the leader election before it acts.
-The gateway pods in the other zones delete the slices without waiting for it.
+The gateway pods in the other zones delete the site slices without waiting for it.
 The deletes are idempotent.
 Repeated deletes of the same slices do no harm.
 A pod deletes nothing after a round in which its own renewal or its read of the Leases failed.
@@ -252,7 +385,7 @@ The deletes also run apart from the renewal of the pod's own Lease.
 A slow API server cannot make a pod miss its own renewal.
 
 The identity protects the next start on the dead member's node.
-The new pod there writes slices with a new identity.
+The new pod there writes site slices with a new identity.
 The delete for the dead holder selects the old identity in the pod label.
 It leaves the new slices alone.
 The name protects them too.
@@ -265,19 +398,21 @@ The chance of that is 1 in 16,777,216.
 
 Two cases escape both deletes.
 A pod can die before its Lease names its identity.
-A container that restarts in place can also take its node's Lease over and die before it deletes the slices of the start before it.
+A container that restarts in place can also take its node's Lease over and die before it deletes the previous start's site slices.
 In both cases, the slices carry an identity that no delete for a dead holder selects.
 When no new pod starts on that node, no start deletes them by their node label either.
-Every 60 seconds the controller deletes the gateway's slices of nodes that left the gateway or failed.
+Every 60 seconds the controller deletes the gateway's slices of nodes that left the gateway.
+It also deletes the site slices of nodes that failed.
 A node leaves the gateway when its Node object goes or no longer matches the gateway's `nodeSelector`.
 A node fails when its `Ready` condition is `False` or `Unknown`.
+The slice of the WireGuard Service stays on a failed node.
 A node with a live member always keeps its slices.
 Its pod still renews its Lease and serves calls.
 The address state of a failed node stays.
 The pod that starts there when the node is back takes the tunnels over.
 
 ```{versionchanged} 0.1.1
-The controller also deletes the slices of a failed node without a live member.
+The controller also deletes the site slices of a failed node without a live member.
 Before, these slices stayed until a pod started on the node again or the node left the gateway.
 ```
 
@@ -292,11 +427,12 @@ The pod stays dropped until its remaining slice changes.
 Cilium tracks the behavior as a bug in [issue 49077](https://github.com/cilium/cilium/issues/49077).
 
 A container that restarts in place keeps its pod's IP address.
-The slices of its previous start list the same address under other names.
-Suppose the new start wrote its slices first.
+The site slices of its previous start list the same address under other names.
+Suppose the new start wrote its site slices first.
 The Service would then have two slices for one address.
 The later delete of the old slices would drop the pod on Cilium.
-The start deletes its node's slices before it writes its own.
+The start deletes its node's site slices before it writes its own.
+It leaves the node's slice of the WireGuard Service in place.
 No such pair arises.
 The order of these two steps prevents the bug on Cilium.
 A copy of a gateway pod's slice made by hand creates the same pair.

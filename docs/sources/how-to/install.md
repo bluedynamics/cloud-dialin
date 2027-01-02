@@ -116,6 +116,8 @@ The page {doc}`/reference/chart-values` lists every key.
 (install-upgrade)=
 ## Upgrade
 
+Before you upgrade from version 0.1.0, check the gateway pods as {ref}`install-upgrade-from-0-1-0` shows.
+
 Helm installs the custom resource definitions in `crds/` with the first install only.
 It never upgrades them.
 Apply them yourself before every `helm upgrade`.
@@ -145,6 +147,18 @@ kubectl apply --server-side --force-conflicts -f "chart-$NEW_VERSION/cloud-diali
 
 The flag `--force-conflicts` takes over the fields that Helm's own field manager set at the first install.
 
+Keep the controller and the gateway pods on the same version.
+Leave `image.controller.tag` and `image.gateway.tag` empty, or set both to the same tag.
+An empty tag selects the version of the chart.
+
+```{warning}
+Do not set `image.gateway.tag` to 0.1.0 under a later controller.
+The later controller removes the selector of each gateway's WireGuard Service.
+Pods of version 0.1.0 do not write the slices that the Service then needs.
+A node then loses its WireGuard endpoint when its pod is next replaced.
+Nothing restores the endpoint until a gateway pod of the later version runs on the node.
+```
+
 Then upgrade the release:
 
 ```shell
@@ -152,6 +166,124 @@ helm upgrade cloud-dialin oci://ghcr.io/bluedynamics/charts/cloud-dialin --names
 ```
 
 Leave out `--values` when you installed without a values file.
+
+(install-upgrade-from-0-1-0)=
+### Upgrade from 0.1.0
+
+In version 0.1.0, the WireGuard Service of a gateway has a selector.
+Later versions remove it.
+The controller first puts a label on the Service.
+It then removes the selector and replaces the gateway pods.
+{ref}`finding-a-gateway-pod-wireguard` explains the change.
+
+```{warning}
+You cannot go back to 0.1.0 without an interruption of the tunnels.
+The controller of version 0.1.0 would give the Service its selector back while the gateway pods still write their own slices.
+```
+
+Before you run `helm upgrade`, check that every gateway pod is ready:
+
+```shell
+kubectl get pods --all-namespaces -l app.kubernetes.io/name=cloud-dialin-gateway
+```
+
+Each pod must show `1/1` in the column `READY`.
+On a cluster with kube-proxy, a pod that is not ready when the selector goes can lose calls at each step of the rollout.
+
+Upgrade the release as {ref}`install-upgrade` shows.
+Then wait for the new controller:
+
+```shell
+kubectl -n cloud-dialin-system rollout status deployment/cloud-dialin-controller
+```
+
+Check each gateway.
+Set the namespace and the name of the gateway, for example:
+
+```shell
+GATEWAY_NAMESPACE=dialin
+GATEWAY=main
+```
+
+Check that the Service has no selector:
+
+```shell
+kubectl -n "$GATEWAY_NAMESPACE" get service "$GATEWAY-wireguard" -o jsonpath='{.spec.selector}'
+```
+
+The command prints nothing for a Service without a selector.
+If it still prints a selector after a minute, follow {ref}`install-upgrade-waiting`.
+
+Wait for the new gateway pods:
+
+```shell
+kubectl -n "$GATEWAY_NAMESPACE" rollout status "daemonset/$GATEWAY-gateway"
+```
+
+List the slices of the Service:
+
+```shell
+kubectl -n "$GATEWAY_NAMESPACE" get endpointslices -l "kubernetes.io/service-name=$GATEWAY-wireguard"
+```
+
+After the rollout, each gateway node has one slice, named `<gateway>-wireguard.<node>`.
+A slice with another name belongs to the control plane.
+It goes with the last gateway pod of version 0.1.0.
+It stays when a node left the gateway after the selector went and before the node got a new pod.
+Delete such a leftover after the rollout, for example the slice `main-wireguard-abcde`:
+
+```shell
+kubectl -n "$GATEWAY_NAMESPACE" delete endpointslice main-wireguard-abcde
+```
+
+The control plane also leaves an `Endpoints` object with the name of the Service.
+The object has no effect, and Kubernetes deletes it with the Service.
+You can delete it after the rollout:
+
+```shell
+kubectl -n "$GATEWAY_NAMESPACE" delete endpoints "$GATEWAY-wireguard"
+```
+
+(install-upgrade-waiting)=
+### When the Service keeps its selector
+
+The controller removes the selector in two steps.
+It always sets the label `endpointslice.kubernetes.io/skip-mirror` on the Service first.
+The control plane copies the label to the `Endpoints` object of the same name.
+The controller waits for the copy and looks again every second.
+It removes the selector when the object has the label, or when the Service has the label and no such object exists.
+
+While the controller waits, it does not update the gateway's ServiceAccount, Role, RoleBinding, or DaemonSet.
+The gateway pods keep their version.
+The controller still writes the gateway's status, for example the number of accepted sites.
+It does not read the nodes.
+The endpoints and the conditions `Ready` and `Degraded` in the status stay as they were.
+No condition shows the wait.
+
+Look for it in the log of the controller:
+
+```shell
+kubectl -n cloud-dialin-system logs -l app.kubernetes.io/component=controller --tail=-1 | grep 'keeps its selector'
+```
+
+The controller logs this message each time it looks:
+
+```text
+the WireGuard Service keeps its selector, and the gateway pods their version, until the control plane has copied the Service's label to its Endpoints object
+```
+
+The fields `namespace` and `service` of the line name the Service.
+A few of these lines during an upgrade are normal.
+On Kubernetes 1.33 or later, the log also shows the harmless warning `v1 Endpoints is deprecated in v1.33+`.
+
+If the message goes on for more than a minute, the control plane of your cluster does not copy the label.
+Delete the `Endpoints` object by hand:
+
+```shell
+kubectl -n "$GATEWAY_NAMESPACE" delete endpoints "$GATEWAY-wireguard"
+```
+
+The controller then removes the selector and replaces the gateway pods.
 
 (install-uninstall)=
 ## Uninstall
