@@ -116,6 +116,8 @@ The page {doc}`/reference/chart-values` lists every key.
 (install-upgrade)=
 ## Upgrade
 
+Before you upgrade from version 0.1.0, check the gateway pods as {ref}`install-upgrade-from-0-1-0` shows.
+
 Helm installs the custom resource definitions in `crds/` with the first install only.
 It never upgrades them.
 Apply them yourself before every `helm upgrade`.
@@ -251,11 +253,11 @@ The control plane copies the label to the `Endpoints` object of the same name.
 The controller waits for the copy and looks again every second.
 It removes the selector when the object has the label, or when the Service has the label and no such object exists.
 
-While the controller waits, it updates nothing else for that gateway.
-It does not read the nodes.
-It writes neither the gateway's Role nor its DaemonSet.
+While the controller waits, it does not update the gateway's ServiceAccount, Role, RoleBinding, or DaemonSet.
 The gateway pods keep their version.
-The endpoints and the condition `Ready` in the gateway's status stay as they were.
+The controller still writes the gateway's status, for example the number of accepted sites.
+It does not read the nodes.
+The endpoints and the conditions `Ready` and `Degraded` in the status stay as they were.
 No condition shows the wait.
 
 Look for it in the log of the controller:
